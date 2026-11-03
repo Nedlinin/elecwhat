@@ -2,7 +2,8 @@ console.log("injected.js");
 
 function ewDoWhatsappAction(whatsappAction) {
   if (ewDoWhatsappAction.wa == null) {
-    if (importDefault) {
+    // WhatsApp's private module loader may not exist yet (or ever).
+    if (typeof importDefault === "function") {
       ewDoWhatsappAction.wa = importDefault("WAWebKeyboardRun");
     }
   }
@@ -11,30 +12,39 @@ function ewDoWhatsappAction(whatsappAction) {
 
 async function ewSetupKeys() {
   const keys = await window?.ipc?.stateGet("keys");
-  const kMap = await navigator.keyboard?.getLayoutMap?.();
+  // The layout map is optional (unsupported, unfocused or rejected); shortcuts work without it.
+  let kMap;
+  try {
+    kMap = await navigator.keyboard?.getLayoutMap?.();
+  } catch {
+    // keep the unmapped digits
+  }
 
-  const parsedCache = {};
+  // "<modifiers from CSAM, possibly empty> <key>"; returns null for malformed bindings.
   function parseBinding(binding) {
-    if (binding in parsedCache) {
-      return parsedCache[binding];
-    }
-    const [modifiers, key] = binding.split(" ");
+    const match = /^([CSAM]*) (\S+)$/.exec(binding);
+    if (!match) return null;
+    const [, modifiers, key] = match;
     let mapped;
     // if key is digit, use correct key for other keyboard layouts (like azerty)
-    if (kMap && key.length == 1 && key >= "0" && key <= "9") {
-      mapped = kMap.get(`Digit${key}`);
+    if (key.length == 1 && key >= "0" && key <= "9") {
+      mapped = kMap?.get?.(`Digit${key}`);
       console.debug("mapped", key, "to", mapped);
     }
-
-    const parsed = {
+    return {
       key: mapped ?? key,
       ctrlKey: modifiers.includes("C"),
       shiftKey: modifiers.includes("S"),
       altKey: modifiers.includes("A"),
       metaKey: modifiers.includes("M"),
     };
-    parsedCache[binding] = parsed;
-    return parsed;
+  }
+
+  const bindings = [];
+  for (const [binding, effect] of Object.entries(keys ?? {})) {
+    const parsed = parseBinding(binding);
+    if (parsed) bindings.push([parsed, effect]);
+    else console.warn("ignoring malformed key binding");
   }
 
   async function doAction(effect) {
@@ -46,6 +56,7 @@ async function ewSetupKeys() {
   }
 
   function openNthChat(chatIndex) {
+    if (typeof require !== "function") return;
     doAction.WAWebCmd ??= require("WAWebCmd");
     doAction.WAWebChatCollection ??= require("WAWebChatCollection");
 
@@ -82,8 +93,7 @@ async function ewSetupKeys() {
   }
 
   addEventListener("keydown", async (ev) => {
-    for (let [binding, effect] of Object.entries(keys)) {
-      const parsed = parseBinding(binding);
+    for (const [parsed, effect] of bindings) {
       let match = true;
       for (let [k, v] of Object.entries(parsed)) {
         match &&= ev?.[k] == v;
@@ -98,7 +108,12 @@ async function ewSetupKeys() {
 
 async function ewSetup() {
   console.log("ewSetup");
-  await ewSetupKeys();
+  try {
+    await ewSetupKeys();
+  } catch {
+    // Shortcuts are optional; Escape handling below must still register.
+    console.warn("keyboard shortcuts unavailable");
+  }
 
   if (await window?.ipc?.stateGet("escToggle")) {
     addEventListener(

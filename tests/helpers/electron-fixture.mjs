@@ -29,6 +29,8 @@ export async function createFixture(config = {}, { debug = false, recovery = fal
   mkdirSync(crashes);
   app.setPath("crashDumps", crashes);
   if (recovery) crashReporter.start({ uploadToServer: false, ignoreSystemCrashHandler: true });
+  // A function receives the profile so cases can create files that the configuration refers to.
+  const extra = typeof config === "function" ? config(profile) : config;
   writeFileSync(
     path.join(profile, "config.json"),
     JSON.stringify({
@@ -43,7 +45,7 @@ export async function createFixture(config = {}, { debug = false, recovery = fal
         "C F12": { action: "IPC", method: "open", args: [`https://example.org/?phone=${phone}&text=${message}`] },
       },
       url: `${origin}/`,
-      ...config,
+      ...extra,
     }),
   );
   const errors = [];

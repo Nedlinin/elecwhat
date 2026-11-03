@@ -18,9 +18,9 @@ import {
   isDebug,
   toggleVisibility,
   windowShow,
-  getUrl,
-  loadUrl,
-  replaceVariables,
+  applyCustomization,
+  iconsDirectory,
+  keysRecord,
   getIcon,
   getUserIcon,
   loadTranslations,
@@ -37,7 +37,7 @@ import pkg from "../package.json" with { type: "json" };
 import { JsonConfig } from "./json-config.mjs";
 import { defaultKeys } from "./keys.mjs";
 import { Dbus } from "./dbus.mjs";
-import { Recovery } from "./recovery.mjs";
+import { Recovery, retryInterval } from "./recovery.mjs";
 
 function handleWhatsAppProtocol(window, url, recovery) {
   const webUrl = convertWhatsAppUrl(url);
@@ -90,11 +90,9 @@ function main() {
       return bounds;
     },
     get keys() {
-      return { ...defaultKeys, ...config.get("keys", {}) };
+      return { ...defaultKeys, ...keysRecord(config) };
     },
-    get iconsDir() {
-      return config.get("icons-directory", path.join(app.getPath("userData"), "user-icons"));
-    },
+    iconsDir: iconsDirectory(config),
   };
 
   if (config.get("quit-on-close", defaultQuitOnClose)) {
@@ -105,6 +103,10 @@ function main() {
   state.showAtStartup = launch.visible;
   let initialUrl = launch.initialUrl;
   if (!isAppUrl(configuredUrl)) consola.warn("Unapproved startup URL; using the default WhatsApp page");
+
+  const configuredInterval = config.get("retry-interval", 15000);
+  if (retryInterval(configuredInterval) !== configuredInterval)
+    consola.warn("Invalid retry-interval; using the default");
 
   const configuredUserAgent = config.get("user-agent");
   const userAgent = resolveUserAgent(process.versions.chrome, configuredUserAgent);
@@ -388,7 +390,7 @@ function main() {
         configuredUrl: launch.configuredUrl,
         recoveryUrl,
         debugUrl,
-        interval: config.get("retry-interval", 15000),
+        interval: configuredInterval,
         notify: () => notif({ body: "Failed to load" }).on("click", () => windowShow(mainWindow)),
       });
       controllers.set(mainWindow, recovery);
@@ -406,13 +408,6 @@ function main() {
         });
       }
 
-      async function executeScript(data, frame) {
-        try {
-          await frame.executeJavaScript(data);
-        } catch (err) {
-          consola.error("Failed to execute application script");
-        }
-      }
       mainWindow.webContents.on("did-finish-load", async (ev) => {
         const generation = recovery.generation;
         const frame = mainWindow.webContents.mainFrame;
@@ -434,47 +429,15 @@ function main() {
             const filename = path.join(import.meta.dirname, "..", "src-web", script);
             const data = readFileSync(filename, "utf-8");
             if (!current()) return;
-            await executeScript(data, frame);
-          }
-
-          // user scripts
-          const userScriptsPath = path.resolve(path.join(app.getPath("userData"), "user-scripts"));
-          for (let filename of config.get("scripts", [])) {
-            if (!current()) return;
-            filename = replaceVariables(filename);
-            filename = path.resolve(filename);
-            consola.info("load user script", filename);
-            if (!filename.startsWith(userScriptsPath)) {
-              consola.error(`script must be in ${userScriptsPath}:`, filename);
-              continue;
-            }
-            if (!filename.endsWith(".js")) {
-              consola.error("script must end with .js", filename);
-              continue;
-            }
-            const data = readFileSync(filename, "utf-8");
-            if (data) {
-              await executeScript(data, frame);
-            }
-          }
-          for (const css of config.get("css", [])) {
-            if (!current()) return;
             try {
-              let url = getUrl(css);
-              let data = null;
-              if (url) {
-                data = await loadUrl(url);
-              } else {
-                data = css;
-              }
-
-              if (data && current()) {
-                await mainWindow.webContents.insertCSS(data);
-              }
-            } catch (err) {
-              consola.error("Failed to insert stylesheet");
+              await frame.executeJavaScript(data);
+            } catch {
+              consola.error("Failed to execute application script");
             }
           }
+
+          // user scripts and stylesheets
+          await applyCustomization(config, { frame, contents: mainWindow.webContents, current });
         } catch {
           consola.warn("Failed to customize application page");
         }

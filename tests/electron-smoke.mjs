@@ -53,6 +53,13 @@ async function smoke() {
       app.quit();
       return;
     }
+    const customCase = process.argv.find((arg) => arg.startsWith("--fixture-customization="))?.split("=")[1];
+    if (customCase) {
+      const { customizationCheck } = await import("./helpers/customization-smoke.mjs");
+      await customizationCheck(customCase);
+      app.quit();
+      return;
+    }
     const overrideCase = process.argv.includes("--fixture-user-agent-override");
     const invalidCase = process.argv.includes("--fixture-invalid-user-agent");
     const startupCase = process.argv.includes("--fixture-invalid-startup-url");
@@ -102,6 +109,9 @@ async function smoke() {
         "--fixture-invalid-startup-url",
         "--fixture-debug-path",
         "--fixture-recovery",
+        "--fixture-customization=failures",
+        "--fixture-customization=layout",
+        "--fixture-customization=retry",
       ]) {
         await runChild(flag);
       }

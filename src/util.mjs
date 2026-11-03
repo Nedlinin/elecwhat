@@ -3,6 +3,7 @@ import { fetchFavicon, isFaviconUrl } from "./web-policy.mjs";
 import { JsonConfig } from "./json-config.mjs";
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { consola } from "consola";
 import sharp from "sharp";
 export { convertWhatsAppUrl, urlScheme } from "./web-policy.mjs";
@@ -40,41 +41,111 @@ export function windowShow(window) {
   window.show();
 }
 
-export async function loadUrl(url, protocols = ["file:", "https:"]) {
-  let data = null;
-  if (!protocols.includes(url.protocol)) {
-    consola.error("unsupported protocol", url.protocol);
+// Only https:// and file:// sources are URLs; anything else (e.g. "a:hover {}") is inline CSS text.
+export function cssSourceUrl(source) {
+  if (!/^(?:https|file):\/\//i.test(source)) return null;
+  try {
+    return new URL(source);
+  } catch {
     return null;
   }
-  if (url.protocol == "file:") {
-    let path = url.pathname;
-    if (url.hostname == "~") {
-      path = app.getPath("home") + path;
-    }
-    consola.debug("load from file", path);
-    data = readFileSync(path, "utf-8");
-  } else if (url.protocol == "https:") {
-    consola.debug("load remote stylesheet");
-    const res = await net.fetch(url.href);
-    if (res.ok) {
-      data = await res.text();
-    } else {
-      consola.error("fetch", res.status, res.statusText);
-    }
-  }
-  return data;
 }
 
-export function getUrl(url) {
-  try {
-    return new URL(url);
-  } catch (err) {
+export async function loadStylesheet(url) {
+  if (url.protocol === "file:") {
+    // file://~/path is the documented home shorthand; native decoding handles spaces, Unicode and %XX.
+    const home = url.hostname === "~";
+    if (home) url.hostname = "";
+    const file = fileURLToPath(url);
+    consola.debug("load from file", file);
+    return readFileSync(home ? path.join(app.getPath("home"), file) : file, "utf-8");
+  }
+  consola.debug("load remote stylesheet");
+  const res = await net.fetch(url.href);
+  if (!res.ok) {
+    consola.error("fetch", res.status, res.statusText);
     return null;
   }
+  return res.text();
 }
 
 export function replaceVariables(script) {
   return script.replace("${userData}", app.getPath("userData"));
+}
+
+// Lexical descendant check: only an exact ".." segment escapes, so "..valid.js" and symlinked files are allowed.
+export function userScriptPath(entry, root) {
+  const file = path.resolve(replaceVariables(entry));
+  const rel = path.relative(root, file);
+  if (rel === "" || rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+    throw new Error(`script must be in ${root}: ${file}`);
+  }
+  if (!file.endsWith(".js")) throw new Error(`script must end with .js: ${file}`);
+  return file;
+}
+
+// Returns the array's string entries; a non-array value or non-string entry is reported and ignored.
+export function stringList(config, key) {
+  const value = config.get(key, []);
+  if (!Array.isArray(value)) {
+    consola.warn(`Ignoring "${key}": expected an array of strings`);
+    return [];
+  }
+  return value.filter((entry) => {
+    const ok = typeof entry === "string";
+    if (!ok) consola.warn(`Ignoring non-string entry in "${key}"`);
+    return ok;
+  });
+}
+
+export function keysRecord(config) {
+  const value = config.get("keys", {});
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    consola.warn('Ignoring "keys": expected an object of bindings');
+    return {};
+  }
+  return value;
+}
+
+export function iconsDirectory(config) {
+  const value = config.get("icons-directory", undefined);
+  if (typeof value === "string" && value.trim()) return value;
+  if (value !== undefined) consola.warn('Ignoring "icons-directory": expected a non-empty path');
+  return path.join(app.getPath("userData"), "user-icons");
+}
+
+// Runs user scripts then stylesheets; every entry fails independently of the others.
+export async function applyCustomization(config, { frame, contents, current }) {
+  const root = path.resolve(path.join(app.getPath("userData"), "user-scripts"));
+  for (const entry of stringList(config, "scripts")) {
+    if (!current()) return;
+    let data;
+    try {
+      const file = userScriptPath(entry, root);
+      consola.info("load user script", file);
+      data = readFileSync(file, "utf-8");
+    } catch (err) {
+      consola.error("Failed to load user script:", err.message);
+      continue;
+    }
+    if (!data) continue;
+    if (!current()) return;
+    try {
+      await frame.executeJavaScript(data);
+    } catch {
+      consola.error("Failed to execute application script");
+    }
+  }
+  for (const css of stringList(config, "css")) {
+    if (!current()) return;
+    try {
+      const url = cssSourceUrl(css);
+      const data = url ? await loadStylesheet(url) : css;
+      if (data && current()) await contents.insertCSS(data);
+    } catch {
+      consola.error("Failed to insert stylesheet");
+    }
+  }
 }
 
 const userIconCache = new Map();
