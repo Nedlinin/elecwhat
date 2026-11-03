@@ -5,5 +5,8 @@
   "open_configuration": "Open Configuration",
   "reset_window_placement": "Reset Window Placement",
   "restart_information_label": "Restart Information",
-  "restart_information": "Configuration file edits take effect after restarting the application. Native window placement, zoom and Quit on close controls apply immediately."
+  "restart_information": "Configuration file edits take effect after restarting the application. Native window placement, zoom, notification and Quit on close controls apply immediately.",
+  "hide_notification_previews": "Hide Notification Previews",
+  "mute_notifications": "Mute Notifications",
+  "notification_setting_not_saved": "The notification setting applies now but could not be saved. It will be lost when the application restarts."
 }

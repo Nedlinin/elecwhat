@@ -41,6 +41,20 @@ async function smoke() {
       app.quit();
       return;
     }
+    if (
+      process.argv.includes("--fixture-privacy") ||
+      process.argv[process.argv.indexOf("--artifacts") + 1] === "privacy"
+    ) {
+      const { privacyChecks } = await import("./helpers/privacy-smoke.mjs");
+      const report = await privacyChecks();
+      writeEvidence(destination, report, "privacy");
+      console.log(`Electron notification privacy checks passed; menu policy: ${JSON.stringify(report.menuPolicy)}`);
+      console.log(
+        `Notification evidence: ${JSON.stringify({ redaction: report.redaction, mute: report.mute, click: report.click })}`,
+      );
+      app.quit();
+      return;
+    }
     const cliCase = process.argv.find((arg) => arg.startsWith("--fixture-cli="))?.split("=")[1];
     const recoveryCase =
       process.argv.includes("--fixture-recovery") ||
@@ -120,6 +134,7 @@ async function smoke() {
         "--fixture-debug-path",
         "--fixture-recovery",
         "--fixture-desktop",
+        "--fixture-privacy",
         "--fixture-customization=failures",
         "--fixture-customization=layout",
         "--fixture-customization=retry",

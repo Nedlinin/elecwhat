@@ -18,7 +18,10 @@ window.__firstUA = navigator.userAgent;
 window.importDefault = () => () => {};
 </script><textarea>Test</textarea>`;
 
-export async function createFixture(config = {}, { debug = false, recovery = false } = {}) {
+export async function createFixture(
+  config = {},
+  { debug = false, recovery = false, nativeNotifications = recovery } = {},
+) {
   assert.equal(process.env.DEBUG, undefined, "The fixture controls debug mode");
   if (debug) process.env.DEBUG = "1";
   const profile = mkdtempSync(path.join(tmpdir(), "elecwhat-smoke-"));
@@ -59,6 +62,7 @@ export async function createFixture(config = {}, { debug = false, recovery = fal
   const commits = [];
   const navigations = [];
   const notifications = [];
+  const notificationDecisions = [];
   const windows = [];
   app.on("browser-window-created", (_event, window) => {
     windows.push({ userAgent: app.userAgentFallback, visible: window.isVisible(), time: Date.now() });
@@ -81,8 +85,9 @@ export async function createFixture(config = {}, { debug = false, recovery = fal
     throw new Error("Protocol registration is forbidden in tests");
   };
   shell.openExternal = async (url) => external.push(url);
+  // Native notifications are counted and never displayed.
   Notification.prototype.show = function () {
-    if (recovery) {
+    if (nativeNotifications) {
       notifications.push(true);
       return;
     }
@@ -134,6 +139,29 @@ export async function createFixture(config = {}, { debug = false, recovery = fal
     type: "frame",
     filePath: path.join(import.meta.dirname, "fixture-preload.cjs"),
   });
+  // Record production notification decisions, then always deny Chromium so no fixture path can display one.
+  const decide = (kind, contents, permission, details, allowed) => {
+    if (permission !== "notifications") return allowed;
+    notificationDecisions.push({
+      kind,
+      contents: contents != null,
+      isMainFrame: details?.isMainFrame ?? null,
+      requestingUrl: details?.requestingUrl ?? null,
+      allowed,
+    });
+    return false;
+  };
+  const guards = {
+    check: (handler) => (contents, permission, requestOrigin, details) =>
+      decide("check", contents, permission, details, handler(contents, permission, requestOrigin, details)),
+    request: (handler) => (contents, permission, callback, details) =>
+      handler(
+        contents,
+        permission,
+        (allowed) => callback(decide("request", contents, permission, details, allowed)),
+        details,
+      ),
+  };
   for (const [method, key] of [
     ["setPermissionCheckHandler", "check"],
     ["setPermissionRequestHandler", "request"],
@@ -141,7 +169,7 @@ export async function createFixture(config = {}, { debug = false, recovery = fal
     const original = ses[method].bind(ses);
     ses[method] = (handler) => {
       permissions[key] = handler;
-      original(handler);
+      original(guards[key](handler));
     };
   }
   const intercept = (request) => {
@@ -167,6 +195,7 @@ export async function createFixture(config = {}, { debug = false, recovery = fal
     commits,
     navigations,
     notifications,
+    notificationDecisions,
     windows,
     expectCrash() {
       expectedCrashes++;

@@ -80,9 +80,17 @@ export function isBridgeSender(event, window, debugUrl) {
   );
 }
 
-export const bridgeStateKeys = new Set(["keys", "notifPrefix", "escToggle"]);
+export const bridgeStateKeys = new Set(["keys", "escToggle"]);
 
-export function permissionAllowed(permission, origin, details, request = false, inheritedCall = false) {
+// Calling windows have no notification wrapper, so only the protected application window may notify.
+export function permissionAllowed(
+  permission,
+  origin,
+  details,
+  request = false,
+  inheritedCall = false,
+  calling = false,
+) {
   if (
     !isAppUrl(origin) ||
     details?.isMainFrame !== true ||
@@ -92,8 +100,8 @@ export function permissionAllowed(permission, origin, details, request = false, 
   ) {
     return false;
   }
-  if (["notifications", "fullscreen", "clipboard-sanitized-write", "speaker-selection"].includes(permission))
-    return true;
+  if (permission === "notifications") return !calling && !inheritedCall;
+  if (["fullscreen", "clipboard-sanitized-write", "speaker-selection"].includes(permission)) return true;
   if (permission !== "media") return false;
   const types = request ? details.mediaTypes : [details.mediaType];
   return Array.isArray(types) && types.length > 0 && types.every((type) => ["audio", "video"].includes(type));

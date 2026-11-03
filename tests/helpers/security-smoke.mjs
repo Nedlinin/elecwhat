@@ -294,9 +294,11 @@ export async function securityChecks(fixture, window) {
     return result;
   };
   for (const contents of [wc, child.webContents]) {
+    // Calling windows have no notification wrapper, so only the protected window may notify.
     for (const permission of ["notifications", "fullscreen", "clipboard-sanitized-write", "speaker-selection"]) {
-      assert.equal(check(contents, permission, origin, details), true);
-      assert.equal(requested(contents, permission, details), true);
+      const allowed = permission !== "notifications" || contents === wc;
+      assert.equal(check(contents, permission, origin, details), allowed);
+      assert.equal(requested(contents, permission, details), allowed);
       for (const invalid of [
         { ...details, isMainFrame: false },
         { ...details, requestingUrl: "https://foreign.test/" },

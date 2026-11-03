@@ -63,7 +63,7 @@ test("bridge authority requires the owning window and its current trusted main f
   mainFrame.url = "file:///app/static/debug.html";
   assert.equal(isBridgeSender({ sender, senderFrame: mainFrame }, window), false);
   assert.equal(isBridgeSender({ sender, senderFrame: mainFrame }, window, mainFrame.url), true);
-  assert.deepEqual([...bridgeStateKeys], ["keys", "notifPrefix", "escToggle"]);
+  assert.deepEqual([...bridgeStateKeys], ["keys", "escToggle"]);
 });
 
 test("permission decisions explicitly require trusted main frames and known media types", () => {

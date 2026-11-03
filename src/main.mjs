@@ -38,7 +38,7 @@ import { JsonConfig } from "./json-config.mjs";
 import { defaultKeys } from "./keys.mjs";
 import { Dbus } from "./dbus.mjs";
 import { Recovery, retryInterval } from "./recovery.mjs";
-import { nativeSettings } from "./native-settings.mjs";
+import { nativeSettings, notificationPolicy } from "./native-settings.mjs";
 import { normalizeBounds, windowState, applicationZoom, installZoomControls } from "./window-state.mjs";
 
 function handleWhatsAppProtocol(window, url, recovery) {
@@ -89,6 +89,8 @@ function main() {
     },
     iconsDir: iconsDirectory(config),
   };
+  // Live notification controls; menus change these immediately even when saving fails.
+  const notifications = notificationPolicy(config);
 
   if (config.get("quit-on-close", defaultQuitOnClose)) {
     state.showAtStartup = true;
@@ -346,10 +348,32 @@ function main() {
         (name) => state[name],
       );
       handle("windowToggle", noArgs, () => toggleVisibility(mainWindow));
+      // Synchronous so every Notification construction sees the current policy; memory only, no I/O.
+      ipcMain.removeAllListeners("notification-policy");
+      ipcMain.on("notification-policy", (event, ...args) => {
+        // Assigning returnValue replies immediately, so assign exactly once.
+        event.returnValue =
+          isBridgeSender(event, mainWindow, debugUrl) && args.length === 0
+            ? {
+                mute: notifications.mute,
+                hidePreviews: notifications.hidePreviews,
+                prefix: typeof state.notifPrefix === "string" ? state.notifPrefix : "",
+              }
+            : null;
+      });
 
       const trayIcon = getUserIcon("app", state) || path.join(import.meta.dirname, "..", "static", "app.png");
       const tray = new Tray(trayIcon);
-      const settingsItems = nativeSettings({ config, shell, dialog, reset: placement.reset, translations });
+      const settingsItems = nativeSettings({
+        config,
+        shell,
+        dialog,
+        reset: placement.reset,
+        translations,
+        notifications,
+        menus: () => [Menu.getApplicationMenu(), trayContextMenu],
+        redraw: () => tray.setContextMenu(trayContextMenu),
+      });
       defaultMenu ??= Menu.getApplicationMenu();
       if (defaultMenu) {
         const template = installZoomControls(defaultMenu, zoom);
@@ -395,6 +419,7 @@ function main() {
       });
 
       const notif = (options) => {
+        if (notifications.mute) return null;
         const n = new Notification({
           title: pkg.name,
           ...options,
@@ -408,7 +433,7 @@ function main() {
         recoveryUrl,
         debugUrl,
         interval: configuredInterval,
-        notify: () => notif({ body: "Failed to load" }).on("click", () => windowShow(mainWindow)),
+        notify: () => notif({ body: "Failed to load" })?.on("click", () => windowShow(mainWindow)),
       });
       controllers.set(mainWindow, recovery);
       app.once("before-quit", () => recovery.dispose());
@@ -530,12 +555,20 @@ function main() {
     // Debug file pages intentionally have no permissions; grants require the production origin.
     session.defaultSession.setPermissionCheckHandler(
       (contents, permission, origin, details) =>
-        ownedPage(contents) && permissionAllowed(permission, origin, details, false, inheritedCall(contents)),
+        ownedPage(contents) &&
+        permissionAllowed(permission, origin, details, false, inheritedCall(contents), callingContents.has(contents)),
     );
     session.defaultSession.setPermissionRequestHandler((contents, permission, callback, details) => {
       callback(
         ownedPage(contents) &&
-          permissionAllowed(permission, contents.mainFrame.origin, details, true, inheritedCall(contents)),
+          permissionAllowed(
+            permission,
+            contents.mainFrame.origin,
+            details,
+            true,
+            inheritedCall(contents),
+            callingContents.has(contents),
+          ),
       );
     });
     let window = await createWindow();
