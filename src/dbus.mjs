@@ -13,6 +13,8 @@ export class Dbus {
   window = null;
   serialCounter = 0;
   ready = false;
+  // Latest observed unread count, published once registration is ready.
+  count = 0;
 
   constructor(window) {
     if (os.platform() !== "linux") {
@@ -81,6 +83,7 @@ export class Dbus {
           );
           this.ready = true;
           consola.info("DBus registered:", SERVICE_NAME);
+          this.setBadgeCount(this.count);
         } catch {
           disable();
         }
@@ -91,6 +94,7 @@ export class Dbus {
   }
 
   setBadgeCount(number) {
+    this.count = number;
     if (!this.ready || !this.sessionBus) return;
     // https://wiki.ubuntu.com/Unity/LauncherAPI
     // gnome dash-to-dock: https://github.com/micheleg/dash-to-dock/blob/b96a003bec758fc35efb0f4e5134030a921c418b/launcherAPI.js#L14-L21

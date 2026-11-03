@@ -10,7 +10,7 @@ const flush = async () => {
   for (let i = 0; i < 5; i++) await Promise.resolve();
 };
 
-function fixture(t) {
+function fixture(t, retained = () => {}) {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const wc = new EventEmitter();
   wc.mainFrame = { url: "about:blank" };
@@ -43,6 +43,7 @@ function fixture(t) {
     recoveryUrl: localUrl,
     interval: 15000,
     notify: () => notifications++,
+    retained,
   });
   t.after(() => recovery.dispose());
   const fail = (url = loads.at(-1).url, code = -105, main = true) =>
@@ -366,4 +367,53 @@ test("document classification and retry authority require the exact local main f
     mainFrame.url = url;
     assert.equal(isRecoverySender({ sender, senderFrame: mainFrame }, window, localUrl), false);
   }
+});
+
+test("document identity changes only on commit; a connecting navigate replaces the pending attempt", async (t) => {
+  const { wc, loads, recovery } = fixture(t);
+  await recovery.start(appUrl);
+  assert.equal(recovery.status, "connecting");
+  assert.equal(recovery.retry(), undefined);
+  assert.equal(loads.length, 2, "retry ignores a connecting attempt");
+  recovery.navigate(`${appUrl}?next=1`);
+  assert.equal(loads.at(-1).url, `${appUrl}?next=1`, "navigate replaces it");
+  loads.at(-2).reject(Object.assign(new Error("aborted"), { code: "ERR_ABORTED" }));
+  await flush();
+  assert.equal(recovery.pending, true, "the superseded attempt cannot cancel its replacement");
+  wc.commit(`${appUrl}?next=1`);
+  const committed = recovery.documentId;
+  const generation = recovery.generation;
+  wc.emit("did-start-navigation", {}, `${appUrl}?other`, false, true);
+  wc.emit("did-fail-provisional-load", {}, -3, "aborted", `${appUrl}?other`, true);
+  assert.notEqual(recovery.generation, generation);
+  assert.equal(recovery.pending, false);
+  assert.equal(recovery.documentId, committed, "an aborted navigation keeps the committed document");
+  wc.commit(appUrl);
+  assert.equal(recovery.documentId, committed + 1);
+});
+
+test("only aborts and canceled unloads that keep the committed application document report it retained", async (t) => {
+  let retained = 0;
+  const { wc, recovery } = fixture(t, () => retained++);
+  await recovery.start(appUrl);
+  wc.emit("will-prevent-unload", {});
+  wc.emit("did-stop-loading");
+  assert.equal(retained, 0, "the local page is never a retained application document");
+  wc.commit(appUrl);
+  wc.emit("did-stop-loading");
+  assert.equal(retained, 0, "a completed load is not an abort");
+  wc.emit("did-start-navigation", {}, `${appUrl}?204`, false, true);
+  wc.emit("did-fail-provisional-load", {}, -3, "aborted", `${appUrl}?204`, true);
+  wc.emit("did-stop-loading");
+  assert.equal(retained, 1, "one abort reports once");
+  recovery.navigate(`${appUrl}?unload`);
+  assert.equal(recovery.pending, true);
+  wc.emit("will-prevent-unload", {});
+  assert.equal(recovery.pending, false, "a canceled unload settles an attempt Electron may never finish");
+  assert.equal(retained, 2);
+  // A browser reload canceled before it started has no tracked attempt but still keeps the document.
+  const generation = recovery.generation;
+  wc.emit("will-prevent-unload", {});
+  assert.equal(retained, 3);
+  assert.equal(recovery.generation, generation, "no tracked attempt means no generation change");
 });

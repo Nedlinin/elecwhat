@@ -31,7 +31,14 @@ test("explicit overrides are preserved only for nonempty strings without control
 
 test("UA initialization precedes window creation and header rewriting is absent", () => {
   const source = readFileSync(new URL("../src/main.mjs", import.meta.url), "utf8");
-  assert.ok(source.indexOf("app.userAgentFallback = userAgent") < source.indexOf("new BrowserWindow"));
-  assert.ok(source.indexOf("session.defaultSession.setUserAgent(userAgent)") < source.indexOf("await createWindow()"));
+  for (const startup of [
+    "app.userAgentFallback = page.userAgent",
+    "session.defaultSession.setUserAgent(page.userAgent)",
+  ])
+    assert.ok(source.includes(startup), startup);
+  assert.ok(source.indexOf("app.userAgentFallback = page.userAgent") < source.indexOf("new BrowserWindow"));
+  assert.ok(
+    source.indexOf("session.defaultSession.setUserAgent(page.userAgent)") < source.indexOf("await createWindow()"),
+  );
   assert.doesNotMatch(source, /onBeforeSendHeaders/);
 });

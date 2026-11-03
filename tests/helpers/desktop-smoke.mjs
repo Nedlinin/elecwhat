@@ -133,10 +133,17 @@ export async function desktopChecks(destination) {
   assert.equal(startup.zoom, 1, "connecting starts at baseline despite saved 1.5");
   assert.equal(window.isMenuBarVisible(), false);
   const applicationMenu = Menu.getApplicationMenu();
-  for (const id of ["open-configuration", "reset-window-placement", "restart-information"]) {
+  for (const id of ["open-configuration", "reset-window-placement", "reload-pending"]) {
     assert.ok(find(applicationMenu, (item) => item.id === id));
     assert.ok(trayMenu.getMenuItemById(id));
   }
+  // Guidance lives in Open Configuration; no informational restart entry remains in either menu.
+  assert.equal(
+    find(applicationMenu, (item) => item.id === "restart-information" || /restart/i.test(item.label)),
+    undefined,
+  );
+  assert.equal(trayMenu.getMenuItemById("restart-information"), null);
+  assert.equal(trayMenu.getMenuItemById("reload-pending").visible, false);
   const menus = { application: menuJSON(applicationMenu), tray: menuJSON(trayMenu) };
   const zoomIn = find(applicationMenu, (item) => /Zoom In/i.test(item.label));
   const zoomOut = find(applicationMenu, (item) => /Zoom Out/i.test(item.label));
@@ -231,9 +238,8 @@ export async function desktopChecks(destination) {
   await until(() => window.isVisible());
   await trayMenu.getMenuItemById("open-configuration").click();
   assert.deepEqual(opened, [path.join(fixture.profile, "config.json")]);
-  await find(applicationMenu, (item) => item.id === "restart-information").click();
-  assert.equal(dialogs.length, 2);
-  assert.match(dialogs[0].message, /file edits.*restarting.*immediately/s);
+  assert.equal(dialogs.length, 1);
+  assert.match(dialogs[0].message, /apply automatically.*reloading WhatsApp.*next launch/s);
   zoomIn.click();
   const applicationFactor = window.webContents.getZoomFactor();
   assert.ok(applicationFactor > 1.5);
@@ -310,7 +316,7 @@ export async function desktopChecks(destination) {
     electron: process.versions.electron,
     menus,
     openedConfiguration: opened.length === 1,
-    restartInformation: dialogs.map(({ message }) => message),
+    configurationGuidance: dialogs.map(({ message }) => message),
     startup,
     committed,
     shown,

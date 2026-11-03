@@ -168,3 +168,28 @@ test("zoom is restored at each application commit and local/pending documents ne
   leave();
   assert.equal(store.data["zoom-factor"], 1, "crashed documents cannot save a replacement zoom");
 });
+
+test("native Reload items route through the owned page-reload boundary with their accelerators", () => {
+  const reloads = [];
+  const menu = {
+    items: [
+      {
+        label: "View",
+        submenu: {
+          items: [
+            { role: "reload", label: "Reload" },
+            { role: "forceReload", label: "Force Reload" },
+          ],
+        },
+      },
+    ],
+  };
+  const [view] = installZoomControls(menu, { change() {} }, (force) => reloads.push(force));
+  const [reload, force] = view.submenu;
+  assert.deepEqual([reload.role, force.role], [undefined, undefined]);
+  assert.deepEqual([reload.accelerator, force.accelerator], ["CommandOrControl+R", "Shift+CommandOrControl+R"]);
+  reload.click();
+  force.click();
+  assert.deepEqual(reloads, [false, true]);
+  assert.equal(installZoomControls(menu, { change() {} })[0].submenu[0].role, "reload");
+});

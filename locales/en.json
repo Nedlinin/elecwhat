@@ -4,9 +4,13 @@
   "quit": "Quit",
   "open_configuration": "Open Configuration",
   "reset_window_placement": "Reset Window Placement",
-  "restart_information_label": "Restart Information",
-  "restart_information": "Configuration file edits take effect after restarting the application. Native window placement, zoom, notification and Quit on close controls apply immediately.",
+  "reload_pending": "Reload to Apply Changes",
+  "configuration_information": "Saved configuration changes apply automatically. Changes to url, user-agent or scripts ask before reloading WhatsApp, which can interrupt calls and unsent drafts. show-at-startup, register-url-scheme and spellcheck apply at the next launch.",
   "hide_notification_previews": "Hide Notification Previews",
   "mute_notifications": "Mute Notifications",
-  "notification_setting_not_saved": "The notification setting applies now but could not be saved. It will be lost when the application restarts."
+  "notification_setting_not_saved": "The notification setting applies now but could not be saved. It will be lost when the application restarts.",
+  "reload_required": "Reload WhatsApp to apply the saved url, user-agent or scripts changes?",
+  "reload_required_detail": "Reloading can interrupt calls and discard unsent drafts. Later keeps the current page; Reload to Apply Changes (tray or File menu) or View > Reload applies them afterwards.",
+  "later": "Later",
+  "reload_now": "Reload Now"
 }

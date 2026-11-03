@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { once, EventEmitter } from "node:events";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { app, BrowserWindow, Tray, nativeImage } from "electron";
+import { app, BrowserWindow, Tray, dialog, nativeImage } from "electron";
 import dbus from "@homebridge/dbus-native";
 import { createFixture, origin, page, phone, message } from "./electron-fixture.mjs";
-import { until } from "./security-smoke.mjs";
+import { until, userAgentChecks } from "./security-smoke.mjs";
 
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const html = (body) => new Response(body, { headers: { "content-type": "text/html" } });
@@ -56,7 +56,30 @@ export async function cliCheck(flag) {
   assert.equal(fixture.navigations[0].url, fixture.commits[0].url);
   assert.ok(fixture.commits[0].url.endsWith("/src-web/recovery.html"));
   assert.ok(fixture.commits[0].time <= fixture.navigations[1].time);
-  if (flag === "hide") assert.equal(window.webContents.getURL(), `${origin}/send?phone=${phone}&text=${message}`);
+  let deepLinkReload;
+  if (flag === "hide") {
+    const deepLink = `${origin}/send?phone=${phone}&text=${message}`;
+    assert.equal(window.webContents.getURL(), deepLink);
+    // An approved UA reload from the deep-link document loads the configured target, never the private link again.
+    const prompts = [];
+    dialog.showMessageBox = async (options) => {
+      prompts.push(options.defaultId);
+      return { response: 1 };
+    };
+    const agent = "Fixture DeepLink/1.0 Chrome/123.0.0.0";
+    const configFile = path.join(fixture.profile, "config.json");
+    const since = fixture.requests.length;
+    writeFileSync(
+      `${configFile}.edit`,
+      JSON.stringify({ ...JSON.parse(readFileSync(configFile, "utf8")), "user-agent": agent }),
+    );
+    renameSync(`${configFile}.edit`, configFile);
+    await until(() => fixture.commits.at(-1).url === `${origin}/`);
+    await until(() => window.webContents.getURL() === `${origin}/`);
+    assert.deepEqual(prompts, [0], "one prompt, defaulting to Later");
+    assert.equal(fixture.requests.filter(({ url }) => url === deepLink).length, 1, "private link requested once");
+    deepLinkReload = { prompts: prompts.length, ...(await userAgentChecks(fixture, window, agent, since)) };
+  }
   if (flag === "deep-failure") {
     assert.equal(window.webContents.getURL(), `${origin}/configured`);
     assert.equal(fixture.requests.filter(({ url }) => url.includes("/send?")).length, 1);
@@ -91,6 +114,7 @@ export async function cliCheck(flag) {
     deepLinkRequests: fixture.requests.filter(({ url }) => url.includes("/send?")).length,
     privateQueryAbsentFromLogs: !fixture.logs.some((line) => line.includes(phone) || line.includes(message)),
     warmVisibility: { hide: warmHide, show: warmShow, toggle: warmToggle, focusedBeforeToggle },
+    deepLinkReload,
   });
   app.emit("second-instance", {}, ["electron", "--quit", "whatsapp://send?text=unused"], "unused", {});
 }

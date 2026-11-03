@@ -7,6 +7,8 @@ export function retryInterval(value) {
 // The committed document and the pending navigation are separate: Retry keeps the local page visible until commit.
 export class Recovery {
   generation = 0;
+  // Changes only when a main-frame document commits; navigation starts and aborts keep it.
+  documentId = 0;
   document = "foreign";
   status = "connecting";
   pending = false;
@@ -16,7 +18,7 @@ export class Recovery {
   deadline = null;
   expectedStart = null;
 
-  constructor(contents, { configuredUrl, recoveryUrl, debugUrl, interval, notify = () => {} }) {
+  constructor(contents, { configuredUrl, recoveryUrl, debugUrl, interval, notify = () => {}, retained = () => {} }) {
     if (!isAppUrl(configuredUrl)) throw new Error("Invalid application URL");
     this.contents = contents;
     this.configuredUrl = configuredUrl;
@@ -24,6 +26,7 @@ export class Recovery {
     this.debugUrl = debugUrl;
     this.interval = retryInterval(interval);
     this.notify = notify;
+    this.retained = retained;
     this.listeners = {
       "did-start-navigation": (_event, url, inPlace, mainFrame) => {
         if (!mainFrame || inPlace || this.stopped) return;
@@ -47,6 +50,8 @@ export class Recovery {
         if (mainFrame && code === -3 && url === this.target) this.aborted(this.generation);
       },
       "did-stop-loading": () => this.aborted(this.generation),
+      // Not prevented, so the page's beforeunload cancels the navigation; Electron may never settle its load.
+      "will-prevent-unload": () => this.aborted(this.generation, true),
       "render-process-gone": () => {
         const recover =
           (this.document === "application" && this.status === null) ||
@@ -126,9 +131,13 @@ export class Recovery {
     });
   }
 
-  aborted(generation) {
-    if (!this.stopped && generation === this.generation && this.pending && this.document === "application")
-      this.cancel();
+  // An application navigation ended without a commit: the committed document is retained.
+  aborted(generation, unloadCanceled = false) {
+    if (this.stopped || generation !== this.generation || this.document !== "application") return;
+    // A canceled unload may precede did-start-navigation (browser reloads); cancel only a tracked attempt.
+    if (this.pending) this.cancel();
+    else if (!unloadCanceled) return;
+    this.retained();
   }
 
   retry() {
@@ -166,6 +175,7 @@ export class Recovery {
   // Application main-frame commit is the success boundary, independent of subresource loading.
   mainFrameCommitted(url) {
     if (this.stopped) return;
+    ++this.documentId;
     this.document = this.classify(url);
     if (this.document === "recovery") {
       this.contents.setZoomFactor(1);

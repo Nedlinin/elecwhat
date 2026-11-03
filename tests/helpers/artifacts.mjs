@@ -4,7 +4,7 @@ import { statSync, writeFileSync } from "node:fs";
 export function artifactDestination(args, environment) {
   const index = args.indexOf("--artifacts");
   if (index === -1) return null;
-  if (!["security", "recovery", "desktop", "privacy", "all"].includes(args[index + 1]))
+  if (!["security", "recovery", "desktop", "privacy", "live", "all"].includes(args[index + 1]))
     throw new Error("Unknown artifact suite");
   const directory = environment.XPIPE_ARTIFACTS;
   if (!directory || !isAbsolute(directory) || !statSync(directory).isDirectory()) {

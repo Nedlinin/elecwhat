@@ -103,14 +103,24 @@ Prefer a supported installation that runs with Electron's sandbox enabled. Some 
 }
 ```
 
-Configuration file edits require an application restart. Use **Open Configuration** in the tray menu or native application menu (File) to open the actual file in your default editor; it creates an absent file without replacing existing contents. **Restart Information** explains which controls apply immediately. Malformed JSONC or a non-object document prompts you to quit or continue with defaults, without overwriting the broken file. Saves preserve comments and unrelated settings; a malformed file must be repaired before settings can be saved.
+Use **Open Configuration** in the tray menu or native application menu (File) to open the actual file in your default editor; it creates an absent file without replacing existing contents. Malformed JSONC or a non-object document at launch prompts you to quit or continue with defaults, without overwriting the broken file. Saves preserve comments and unrelated settings; a malformed file must be repaired before settings can be saved.
+
+### When saved changes apply
+
+ElecWhat watches `config.json` (and, for a symlink, its current target) and applies each valid save without restarting:
+
+* **Live**, without reloading WhatsApp: `mute-notifications`, `hide-notification-previews`, `notification-prefix`, `quit-on-close` (next close), `log-level` (a `--log-level` argument still wins), `menu-bar`, `menu-bar-auto-hide`, `open-dev-tools` (ignored with `DEBUG=1`), `spellcheck-languages`, `dbus`, `retry-interval` (an already scheduled retry keeps its delay), `icons-directory`, `keys`, `esc-toggle-window` and `css` (ElecWhat replaces only the stylesheets it inserted).
+* **After a page reload**: `url`, `user-agent` and `scripts`. ElecWhat asks before reloading, with **Later** as the default, because a reload can interrupt calls and discard unsent drafts. Later keeps the current page; newer saves replace the pending change, and saving the old values cancels it. **Reload to Apply Changes** (tray or File menu, shown while changes are pending) or **View > Reload** applies the latest saved values. Open calling windows keep their user agent until they are reopened; `url` stays restricted to the WhatsApp origin described below.
+* **Next launch**: `show-at-startup`, `register-url-scheme` and `spellcheck` (a window construction setting). Startup visibility from `quit-on-close` also applies at the next launch.
+
+Malformed, non-object, unreadable or temporarily missing files are ignored and the last valid settings stay active until a valid save. Comment-only or unchanged saves apply nothing. A notification control that could not be saved stays active for this session even when other settings are edited later; an invalid privacy value keeps the current choice. Referenced script, stylesheet and icon files are not watched, and saving an unchanged `config.json` applies nothing. A page reload rereads `scripts` and `css` files. Icon lookups are cached, including missing icons, so edits to an icon file take effect after `icons-directory` changes or ElecWhat restarts.
 
 ### Startup, defaults and trust
 
 * `url` defaults to `https://web.whatsapp.com/`. Choosing a startup path/query is an explicit trust choice: use only a URL you intend to load. Only HTTPS URLs on the exact `https://web.whatsapp.com` origin are accepted, without credentials or whitespace/control characters; invalid values fall back to the default. This is not a setting for arbitrary websites. Scripts run in the trusted application page, so review custom code and remote stylesheets before enabling them.
 * `retry-interval` is milliseconds, default **15000**. It must be a finite number greater than zero and at most 2147483647; invalid values (including numeric strings) fall back to 15000.
-* `register-url-scheme` defaults to **true** and attempts to register ElecWhat for `whatsapp:` links at startup. Set it to `false` and restart to skip that attempt; it does not undo an existing desktop handler registration. Package/desktop integration also affects handler availability.
-* `show-at-startup` defaults to **true**. `quit-on-close` defaults to **true on GNOME**, **false elsewhere**; enabling it also requests a visible startup window before CLI visibility flags are applied. The tray's **Quit on close** control applies on the next close when successfully saved.
+* `register-url-scheme` defaults to **true** and attempts to register ElecWhat for `whatsapp:` links at startup. Set it to `false` to skip that attempt at the next launch; it does not undo an existing desktop handler registration. Package/desktop integration also affects handler availability.
+* `show-at-startup` defaults to **true**. `quit-on-close` defaults to **true on GNOME**, **false elsewhere**; enabling it also requests a visible startup window before CLI visibility flags are applied. The tray's **Quit on close** control applies on the next close when successfully saved; its startup visibility effect applies at the next launch.
 * `dbus`, `menu-bar`, `menu-bar-auto-hide` and `spellcheck` default to **true**; `esc-toggle-window` and `open-dev-tools` default to **false**. Spellcheck languages default to preferred system languages (or `en-US` if none are available). The default notification prefix is empty; default log level is `info`.
 
 On a cold launch, `--quit` exits without creating a window. `--hide` starts hidden and takes precedence over `--show`/`--toggle`; either of those starts visible. Without these flags, startup visibility uses configuration. A valid `whatsapp:` deep link supplies the initial WhatsApp URL; cold-launch visibility still follows those rules.
@@ -133,7 +143,7 @@ A failed main-frame load displays the local offline page with manual **Retry** a
 
 ### Native desktop controls
 
-The tray menu and native application menu (File) provide **Open Configuration**, **Reset Window Placement**, **Restart Information**, **Hide Notification Previews** and **Mute Notifications**. The tray remains an entry point when the application menu is hidden (GNOME may need the AppIndicator extension above).
+The tray menu and native application menu (File) provide **Open Configuration**, **Reset Window Placement**, **Hide Notification Previews** and **Mute Notifications**, plus **Reload to Apply Changes** while page settings are pending. The tray remains an entry point when the application menu is hidden (GNOME may need the AppIndicator extension above).
 
 * **Hide Notification Previews** (`hide-notification-previews`, default **false**) immediately hides sender/message details in newly created desktop notifications, using generic content instead.
 * **Mute Notifications** (`mute-notifications`, default **false**) immediately suppresses ElecWhat's desktop notifications, including load-failure notifications. It does not mute WhatsApp's in-page sounds, calls or system audio. Neither privacy toggle changes unread counts. Both controls apply live and attempt to save; a warning means the setting is active now but was **not saved** and will be lost on restart.
@@ -143,7 +153,7 @@ The tray menu and native application menu (File) provide **Open Configuration**,
 
 ### User agent
 
-By default, the user agent is a reduced Linux Chrome string derived from the Chromium major version bundled with the running Electron: `Chrome/<major>.0.0.0`, rather than a pinned browser version. A `user-agent` override must be a nonblank string without control characters and is used verbatim after restart; invalid overrides fall back to that default. This describes the user-agent string only; no client-hint behavior or live WhatsApp compatibility is promised. Calls/video calls and other live WhatsApp behavior require separate account/hardware testing.
+By default, the user agent is a reduced Linux Chrome string derived from the Chromium major version bundled with the running Electron: `Chrome/<major>.0.0.0`, rather than a pinned browser version. A `user-agent` override must be a nonblank string without control characters and is used verbatim after an approved page reload (see above), for the page's first request, `navigator.userAgent`, favicon downloads and new windows alike; invalid overrides fall back to that default. This describes the user-agent string only; no client-hint behavior or live WhatsApp compatibility is promised. Calls/video calls and other live WhatsApp behavior require separate account/hardware testing.
 
 ## Custom icons
 

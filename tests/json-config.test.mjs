@@ -194,3 +194,48 @@ test("ensureFile does not overwrite a document created concurrently", (t) => {
   assert.equal(config.ensureFile(), true);
   assert.equal(readFileSync(file, "utf8"), '{"racer": true}');
 });
+
+test("reload adopts valid replacements and keeps the last valid snapshot otherwise", (t) => {
+  const file = configFile(t, '{ "url": "https://web.whatsapp.com/a" }');
+  const config = new JsonConfig(file);
+  writeFileSync(`${file}.next`, '{\n  // edited elsewhere\n  "url": "https://web.whatsapp.com/b",\n}\n');
+  fs.renameSync(`${file}.next`, file);
+  assert.equal(config.reload(), true);
+  assert.equal(config.get("url"), "https://web.whatsapp.com/b");
+  for (const bad of ['{"broken":', "[]", "null", "42"]) {
+    writeFileSync(file, bad);
+    assert.equal(config.reload(), false);
+    assert.ok(config.parseError instanceof Error);
+    assert.equal(config.get("url"), "https://web.whatsapp.com/b");
+    assert.equal(readFileSync(file, "utf8"), bad, "invalid user edits are never overwritten");
+  }
+  rmSync(file);
+  assert.equal(config.reload(), false);
+  assert.equal(config.get("url"), "https://web.whatsapp.com/b", "a temporarily missing file keeps settings");
+  writeFileSync(file, '{ "url": "https://web.whatsapp.com/c" }');
+  assert.equal(config.reload(), true);
+  assert.equal(config.parseError, null);
+  assert.equal(config.get("url"), "https://web.whatsapp.com/c");
+});
+
+test("reload follows a symlink to its current target and a later set keeps the link", (t) => {
+  const file = configFile(t);
+  const dir = path.dirname(file);
+  mkdirSync(path.join(dir, "real"));
+  const first = path.join(dir, "real", "first.json");
+  const second = path.join(dir, "real", "second.json");
+  writeFileSync(first, '{ "css": ["a{}"] }');
+  writeFileSync(second, '{ "css": ["b{}"] }');
+  symlinkSync(first, file);
+  const config = new JsonConfig(file);
+  writeFileSync(first, '{ "css": ["c{}"] }');
+  config.reload();
+  assert.deepEqual(config.get("css"), ["c{}"]);
+  rmSync(file);
+  symlinkSync(second, file);
+  config.reload();
+  assert.deepEqual(config.get("css"), ["b{}"]);
+  assert.equal(config.set("dbus", false), true);
+  assert.equal(lstatSync(file).isSymbolicLink(), true);
+  assert.deepEqual(JSON.parse(readFileSync(second, "utf8")), { css: ["b{}"], dbus: false });
+});

@@ -87,8 +87,8 @@ export function userScriptPath(entry, root) {
 }
 
 // Returns the array's string entries; a non-array value or non-string entry is reported and ignored.
-export function stringList(config, key) {
-  const value = config.get(key, []);
+export function stringList(value, key) {
+  if (value === undefined) return [];
   if (!Array.isArray(value)) {
     consola.warn(`Ignoring "${key}": expected an array of strings`);
     return [];
@@ -116,10 +116,10 @@ export function iconsDirectory(config) {
   return path.join(app.getPath("userData"), "user-icons");
 }
 
-// Runs user scripts then stylesheets; every entry fails independently of the others.
-export async function applyCustomization(config, { frame, contents, current }) {
+// Runs configured user scripts in order; every entry fails independently of the others.
+export async function runUserScripts(scripts, { frame, current }) {
   const root = path.resolve(path.join(app.getPath("userData"), "user-scripts"));
-  for (const entry of stringList(config, "scripts")) {
+  for (const entry of stringList(scripts, "scripts")) {
     if (!current()) return;
     let data;
     try {
@@ -138,19 +138,34 @@ export async function applyCustomization(config, { frame, contents, current }) {
       consola.error("Failed to execute application script");
     }
   }
-  for (const css of stringList(config, "css")) {
-    if (!current()) return;
+}
+
+// Inserts configured stylesheets in order, reporting each insertion key as it arrives and returning them all.
+export async function insertStylesheets(css, { contents, current, inserted }) {
+  const keys = [];
+  for (const source of stringList(css, "css")) {
+    if (!current()) break;
     try {
-      const url = cssSourceUrl(css);
-      const data = url ? await loadStylesheet(url) : css;
-      if (data && current()) await contents.insertCSS(data);
+      const url = cssSourceUrl(source);
+      const data = url ? await loadStylesheet(url) : source;
+      if (data && current()) {
+        const key = await contents.insertCSS(data);
+        keys.push(key);
+        inserted?.(key);
+      }
     } catch {
       consola.error("Failed to insert stylesheet");
     }
   }
+  return keys;
 }
 
 const userIconCache = new Map();
+
+// Forget user icon hits and misses, e.g. after icons-directory changes.
+export function clearUserIcons() {
+  userIconCache.clear();
+}
 
 export function getUserIcon(url, state) {
   url = url.replace(/v[0-9]+\//, "");

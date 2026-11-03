@@ -121,6 +121,22 @@ export class JsonConfig {
     }
   }
 
+  // Adopts the current on-disk document. Missing, unreadable or invalid files keep the last valid snapshot.
+  reload() {
+    try {
+      const text = readDocument(this.#filePath);
+      if (text === null) return false;
+      this.data = parseDocument(text);
+      this.#rawText = text;
+      this.#parseError = null;
+      return true;
+    } catch (err) {
+      this.#parseError = err;
+      consola.warn(`Config not reloaded, ${this.#filePath} is unusable:`, err.message);
+      return false;
+    }
+  }
+
   // Creates the default document only if nothing exists at the path; never overwrites or follows a link.
   ensureFile() {
     let fd;

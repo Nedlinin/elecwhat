@@ -117,13 +117,14 @@ export function applicationZoom(contents, store, classify) {
   return { save, change };
 }
 
-export function installZoomControls(menu, zoom) {
+// Also routes the native Reload items through the owned page-reload boundary, keeping their accelerators.
+export function installZoomControls(menu, zoom, reload) {
   return menu.items.map((item) => {
     const template = {};
     for (const key of ["id", "role", "label", "type", "accelerator", "enabled", "visible", "checked", "click"]) {
       template[key] = item[key];
     }
-    if (item.submenu) template.submenu = installZoomControls(item.submenu, zoom);
+    if (item.submenu) template.submenu = installZoomControls(item.submenu, zoom, reload);
     const direction = { zoomin: "in", zoomout: "out", resetzoom: "reset" }[item.role?.toLowerCase()];
     if (direction) {
       // Native role handlers ignore click; retain the platform label/accelerator with an explicit action.
@@ -132,6 +133,12 @@ export function installZoomControls(menu, zoom) {
         direction
       ];
       template.click = () => zoom.change(direction);
+    }
+    const force = { reload: false, forcereload: true }[item.role?.toLowerCase()];
+    if (reload && force !== undefined) {
+      template.role = undefined;
+      template.accelerator ??= force ? "Shift+CommandOrControl+R" : "CommandOrControl+R";
+      template.click = () => reload(force);
     }
     return template;
   });

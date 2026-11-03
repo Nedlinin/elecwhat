@@ -10,7 +10,7 @@ function ewDoWhatsappAction(whatsappAction) {
   ewDoWhatsappAction.wa?.(whatsappAction);
 }
 
-async function ewSetupKeys() {
+async function ewSetupKeys(signal) {
   const keys = await window?.ipc?.stateGet("keys");
   // The layout map is optional (unsupported, unfocused or rejected); shortcuts work without it.
   let kMap;
@@ -40,6 +40,8 @@ async function ewSetupKeys() {
     };
   }
 
+  // A newer setup replaced this one while its asynchronous reads were pending.
+  if (signal.aborted) return;
   const bindings = [];
   for (const [binding, effect] of Object.entries(keys ?? {})) {
     const parsed = parseBinding(binding);
@@ -92,30 +94,39 @@ async function ewSetupKeys() {
     }
   }
 
-  addEventListener("keydown", async (ev) => {
-    for (const [parsed, effect] of bindings) {
-      let match = true;
-      for (let [k, v] of Object.entries(parsed)) {
-        match &&= ev?.[k] == v;
+  addEventListener(
+    "keydown",
+    async (ev) => {
+      for (const [parsed, effect] of bindings) {
+        let match = true;
+        for (let [k, v] of Object.entries(parsed)) {
+          match &&= ev?.[k] == v;
+        }
+        if (match) {
+          console.log("effect");
+          await executeEffects(effect);
+        }
       }
-      if (match) {
-        console.log("effect");
-        await executeEffects(effect);
-      }
-    }
-  });
+    },
+    { signal },
+  );
 }
 
+// Idempotent: a repeated call (live configuration change) removes the previous owned listeners first.
 async function ewSetup() {
   console.log("ewSetup");
+  ewSetup.controller?.abort();
+  const controller = new AbortController();
+  ewSetup.controller = controller;
+  const { signal } = controller;
   try {
-    await ewSetupKeys();
+    await ewSetupKeys(signal);
   } catch {
     // Shortcuts are optional; Escape handling below must still register.
     console.warn("keyboard shortcuts unavailable");
   }
 
-  if (await window?.ipc?.stateGet("escToggle")) {
+  if ((await window?.ipc?.stateGet("escToggle")) && !signal.aborted) {
     addEventListener(
       "keydown",
       (ev) => {
@@ -129,7 +140,7 @@ async function ewSetup() {
           }
         }
       },
-      true,
+      { capture: true, signal },
     );
   }
 }

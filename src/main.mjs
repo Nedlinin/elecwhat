@@ -11,18 +11,19 @@ import {
   isExternalUrl,
   permissionAllowed,
   resolveLaunch,
-  resolveUserAgent,
 } from "./web-policy.mjs";
 import {
   addAboutMenuItem,
   isDebug,
   toggleVisibility,
   windowShow,
-  applyCustomization,
+  runUserScripts,
+  insertStylesheets,
   iconsDirectory,
   keysRecord,
   getIcon,
   getUserIcon,
+  clearUserIcons,
   loadTranslations,
   getUnreadCountFromFavicon,
   convertWhatsAppUrl,
@@ -39,6 +40,7 @@ import { defaultKeys } from "./keys.mjs";
 import { Dbus } from "./dbus.mjs";
 import { Recovery, retryInterval } from "./recovery.mjs";
 import { nativeSettings, notificationPolicy } from "./native-settings.mjs";
+import { liveConfig, pageSettings, watchConfig } from "./live-config.mjs";
 import { normalizeBounds, windowState, applicationZoom, installZoomControls } from "./window-state.mjs";
 
 function handleWhatsAppProtocol(window, url, recovery) {
@@ -80,10 +82,15 @@ function main() {
   const persistState = new JsonConfig(persistStateFileName);
   consola.info("state file", persistState.file);
 
+  // Getters read the accepted configuration snapshot, so live reloads reach the bridge without copies.
   const state = {
-    notifPrefix: config.get("notification-prefix", ""),
+    get notifPrefix() {
+      return config.get("notification-prefix", "");
+    },
     showAtStartup: isDebug || config.get("show-at-startup", true),
-    escToggle: config.get("esc-toggle-window", false),
+    get escToggle() {
+      return config.get("esc-toggle-window", false);
+    },
     get keys() {
       return { ...defaultKeys, ...keysRecord(config) };
     },
@@ -95,22 +102,17 @@ function main() {
   if (config.get("quit-on-close", defaultQuitOnClose)) {
     state.showAtStartup = true;
   }
-  const configuredUrl = config.get("url", "https://web.whatsapp.com/");
-  const launch = resolveLaunch(process.argv, configuredUrl, state.showAtStartup);
+  // Page settings are owned by the live controller after startup; CLI arguments are only read here.
+  const page = pageSettings(config, process.versions.chrome);
+  const launch = resolveLaunch(process.argv, page.url, state.showAtStartup);
   state.showAtStartup = launch.visible;
   let initialUrl = launch.initialUrl;
-  if (!isAppUrl(configuredUrl)) consola.warn("Unapproved startup URL; using the default WhatsApp page");
 
   const configuredInterval = config.get("retry-interval", 15000);
   if (retryInterval(configuredInterval) !== configuredInterval)
     consola.warn("Invalid retry-interval; using the default");
 
-  const configuredUserAgent = config.get("user-agent");
-  const userAgent = resolveUserAgent(process.versions.chrome, configuredUserAgent);
-  if (configuredUserAgent !== undefined && configuredUserAgent !== userAgent) {
-    consola.warn("Invalid user-agent override; using the default");
-  }
-  app.userAgentFallback = userAgent;
+  app.userAgentFallback = page.userAgent;
   const debugPath = path.join(app.getAppPath(), "static/debug.html");
   const debugUrl = isDebug ? pathToFileURL(debugPath).href : undefined;
   const recoveryUrl = pathToFileURL(path.join(app.getAppPath(), "src-web/recovery.html")).href;
@@ -248,14 +250,16 @@ function main() {
     }
     consola.debug("preferredLangs", preferredLangs);
 
-    const spellLangs = config.get("spellcheck-languages", preferredLangs);
-    consola.debug("spellLangs", spellLangs);
-
-    try {
-      session.defaultSession.setSpellCheckerLanguages(spellLangs);
-    } catch (err) {
-      consola.error("setSpellCheckerLanguages", err);
-    }
+    const applySpellLanguages = () => {
+      const spellLangs = config.get("spellcheck-languages", preferredLangs);
+      consola.debug("spellLangs", spellLangs);
+      try {
+        session.defaultSession.setSpellCheckerLanguages(spellLangs);
+      } catch (err) {
+        consola.error("setSpellCheckerLanguages", err);
+      }
+    };
+    applySpellLanguages();
 
     const lang = preferredLangs[0];
     const translations = loadTranslations(lang);
@@ -362,8 +366,9 @@ function main() {
             : null;
       });
 
-      const trayIcon = getUserIcon("app", state) || path.join(import.meta.dirname, "..", "static", "app.png");
-      const tray = new Tray(trayIcon);
+      const appIcon = () => getUserIcon("app", state) || path.join(import.meta.dirname, "..", "static", "app.png");
+      const tray = new Tray(appIcon());
+      let live;
       const settingsItems = nativeSettings({
         config,
         shell,
@@ -373,10 +378,11 @@ function main() {
         notifications,
         menus: () => [Menu.getApplicationMenu(), trayContextMenu],
         redraw: () => tray.setContextMenu(trayContextMenu),
+        reload: () => live.reload(),
       });
       defaultMenu ??= Menu.getApplicationMenu();
       if (defaultMenu) {
-        const template = installZoomControls(defaultMenu, zoom);
+        const template = installZoomControls(defaultMenu, zoom, (force) => live.reload(force));
         const fileMenu = template.find((item) => item.submenu);
         if (fileMenu) fileMenu.submenu.push({ type: "separator" }, ...settingsItems());
         Menu.setApplicationMenu(Menu.buildFromTemplate(template));
@@ -391,6 +397,7 @@ function main() {
           },
         },
         {
+          id: "quit-on-close",
           label: translations?.quit_on_close ?? "Quit on close",
           type: "checkbox",
           checked: config.get("quit-on-close", defaultQuitOnClose),
@@ -428,14 +435,25 @@ function main() {
         return n;
       };
 
-      const recovery = new Recovery(mainWindow.webContents, {
+      const contents = mainWindow.webContents;
+      const recovery = new Recovery(contents, {
         configuredUrl: launch.configuredUrl,
         recoveryUrl,
         debugUrl,
         interval: configuredInterval,
         notify: () => notif({ body: "Failed to load" })?.on("click", () => windowShow(mainWindow)),
+        // Renderer edits skipped while the navigation was pending reach the retained document; scripts never rerun.
+        retained: () => {
+          live.retained();
+          setupRenderer();
+          appliers.css();
+        },
       });
       controllers.set(mainWindow, recovery);
+      // Registered after Recovery's listener, so its document classification is already current.
+      contents.on("did-frame-navigate", (_event, _url, _code, _text, mainFrame) => {
+        if (mainFrame && !recovery.stopped && recovery.document === "application") live.committed();
+      });
       app.once("before-quit", () => recovery.dispose());
       for (const [channel, handler] of [
         ["recovery-state", () => recovery.status],
@@ -450,10 +468,11 @@ function main() {
         });
       }
 
-      mainWindow.webContents.on("did-finish-load", async (ev) => {
+      // True while the committed application document captured now is still the one shown.
+      const currentDocument = () => {
         const generation = recovery.generation;
-        const frame = mainWindow.webContents.mainFrame;
-        const current = () =>
+        const frame = contents.mainFrame;
+        return () =>
           !mainWindow.isDestroyed() &&
           !recovery.stopped &&
           !recovery.pending &&
@@ -461,6 +480,42 @@ function main() {
           recovery.document === "application" &&
           recovery.status === null &&
           isTrustedPage(frame.url);
+      };
+      // App-owned stylesheet insertions, recorded as each is inserted and tagged with its run and committed
+      // document (not navigation generation: an aborted navigation leaves them installed).
+      let owned = [];
+      let styleRun = 0;
+      let styleSet = 0; // run whose complete set is installed; kept until a newer set replaces it
+      const removeStyles = (entries) => {
+        for (const { document, key } of entries) {
+          if (document !== recovery.documentId || contents.isDestroyed()) continue;
+          contents.removeInsertedCSS(key).catch(() => consola.warn("Failed to remove stylesheet"));
+        }
+      };
+      const applyStyles = async (current) => {
+        const run = ++styleRun;
+        const document = recovery.documentId;
+        const active = () => current() && run === styleRun;
+        // Superseded partial runs are retired now, without waiting for their outstanding fetches.
+        removeStyles(owned.filter((entry) => entry.run !== styleSet));
+        owned = owned.filter((entry) => entry.run === styleSet);
+        await insertStylesheets(config.get("css", []), {
+          contents,
+          current: active,
+          inserted: (key) => {
+            if (active()) owned.push({ run, document, key });
+            else removeStyles([{ document, key }]);
+          },
+        });
+        if (!active()) return;
+        removeStyles(owned.filter((entry) => entry.run !== run));
+        owned = owned.filter((entry) => entry.run === run);
+        styleSet = run;
+      };
+
+      mainWindow.webContents.on("did-finish-load", async (ev) => {
+        const current = currentDocument();
+        const frame = contents.mainFrame;
         if (!current()) return;
         try {
           consola.debug("did-finish-load");
@@ -478,29 +533,32 @@ function main() {
             }
           }
 
-          // user scripts and stylesheets
-          await applyCustomization(config, { frame, contents: mainWindow.webContents, current });
+          // user scripts from the loaded page settings, then the owned stylesheets
+          await runUserScripts(live.page.scripts, { frame, current });
+          if (current()) await applyStyles(current);
         } catch {
           consola.warn("Failed to customize application page");
         }
       });
 
       let iconGeneration = 0;
-      mainWindow.webContents.on("page-favicon-updated", async (ev, favicons) => {
+      let lastFaviconUrl = null;
+      mainWindow.webContents.on("page-favicon-updated", (ev, favicons) => updateFavicon(favicons.at(-1)));
+      const updateFavicon = async (faviconUrl) => {
         if (recovery.status !== null) return;
         if (recovery.document !== "application" || recovery.pending || !isAppUrl(mainWindow.webContents.getURL()))
           return;
-        if (favicons.length > 0) {
-          const lastFaviconUrl = favicons[favicons.length - 1];
-          if (!isFaviconUrl(lastFaviconUrl)) return;
+        if (faviconUrl !== undefined) {
+          if (!isFaviconUrl(faviconUrl)) return;
+          lastFaviconUrl = faviconUrl;
           const newest = ++iconGeneration;
           const navigation = recovery.generation;
-          const unreadCount = getUnreadCountFromFavicon(lastFaviconUrl);
+          const unreadCount = getUnreadCountFromFavicon(faviconUrl);
           app.setBadgeCount(unreadCount);
           dbus?.setBadgeCount(unreadCount);
           tray.setToolTip(unreadCount ? `${pkg.name} (${unreadCount})` : pkg.name);
           try {
-            const img = await getIcon(lastFaviconUrl, state);
+            const img = await getIcon(faviconUrl, state);
             // test that the icon corresponds to the last emitted event
             // sometimes an old icon takes time to download and arrives late
             if (
@@ -519,10 +577,126 @@ function main() {
             consola.warn("Failed to update favicon");
           }
         }
+      };
+
+      const applyMenuBar = () => {
+        if (!config.get("menu-bar", true)) return mainWindow.removeMenu();
+        const autoHide = config.get("menu-bar-auto-hide", true);
+        mainWindow.setMenu(Menu.getApplicationMenu());
+        mainWindow.setAutoHideMenuBar(autoHide);
+        // Auto-hide alone does not hide an already visible bar.
+        mainWindow.setMenuBarVisibility(!autoHide);
+      };
+      // Reinstalls the page's owned keyboard and Escape listeners; no navigation, no user script rerun.
+      const setupRenderer = () => {
+        if (!currentDocument()()) return;
+        contents.mainFrame
+          .executeJavaScript("globalThis.ewSetup?.()")
+          .catch(() => consola.warn("Failed to update keyboard shortcuts"));
+      };
+      const appliers = {
+        "log-level": () => {
+          if (!cliLogLevel) consola.level = LogLevels[config.get("log-level", "info")] ?? 3;
+        },
+        "quit-on-close": () => {
+          trayContextMenu.getMenuItemById("quit-on-close").checked = Boolean(
+            config.get("quit-on-close", defaultQuitOnClose),
+          );
+          tray.setContextMenu(trayContextMenu);
+        },
+        "menu-bar": applyMenuBar,
+        "menu-bar-auto-hide": applyMenuBar,
+        "open-dev-tools": () => {
+          if (isDebug) return;
+          if (config.get("open-dev-tools", false)) contents.openDevTools();
+          else contents.closeDevTools();
+        },
+        "spellcheck-languages": applySpellLanguages,
+        dbus: () => {
+          dbus?.end();
+          dbus = config.get("dbus", true) ? new Dbus(mainWindow) : undefined;
+          if (lastFaviconUrl) dbus?.setBadgeCount(getUnreadCountFromFavicon(lastFaviconUrl));
+        },
+        "retry-interval": () => {
+          const value = config.get("retry-interval", 15000);
+          if (retryInterval(value) !== value) consola.warn("Invalid retry-interval; using the default");
+          // An already scheduled retry keeps its delay; the next one uses the new interval.
+          recovery.interval = retryInterval(value);
+        },
+        "icons-directory": () => {
+          state.iconsDir = iconsDirectory(config);
+          clearUserIcons();
+          if (lastFaviconUrl) void updateFavicon(lastFaviconUrl);
+          else tray.setImage(appIcon());
+        },
+        keys: setupRenderer,
+        "esc-toggle-window": setupRenderer,
+        css: () => {
+          const current = currentDocument();
+          if (current()) void applyStyles(current);
+        },
+      };
+      // The UA and configured URL the next application navigation uses.
+      const navigationPolicy = ({ userAgent, url }) => {
+        if (app.userAgentFallback !== userAgent) {
+          // Session (favicons, future windows) and this document's next load agree; open calls keep theirs.
+          app.userAgentFallback = userAgent;
+          session.defaultSession.setUserAgent(userAgent);
+          contents.setUserAgent(userAgent);
+        }
+        recovery.configuredUrl = url;
+        initialUrl = url;
+      };
+      live = liveConfig({
+        config,
+        page,
+        settings: () => pageSettings(config, process.versions.chrome),
+        apply: (keys) => {
+          // Each owner applies independently; one failure must not block the others or the watcher.
+          for (const apply of new Set([() => settingsItems.adopt(keys), ...keys.map((key) => appliers[key])])) {
+            try {
+              apply?.();
+            } catch {
+              consola.warn("Failed to apply a configuration change");
+            }
+          }
+        },
+        prompt: async () =>
+          (
+            await dialog.showMessageBox({
+              type: "question",
+              title: translations?.config_title ?? "Configuration",
+              message:
+                translations?.reload_required ??
+                "Reload WhatsApp to apply the saved url, user-agent or scripts changes?",
+              detail:
+                translations?.reload_required_detail ??
+                "Reloading can interrupt calls and discard unsent drafts. Later keeps the current page; Reload to Apply Changes (tray or File menu) or View > Reload applies them afterwards.",
+              buttons: [translations?.later ?? "Later", translations?.reload_now ?? "Reload Now"],
+              defaultId: 0,
+              cancelId: 0,
+              noLink: true,
+            })
+          ).response === 1,
+        pending: (visible) => settingsItems.pending(visible),
+        restore: navigationPolicy,
+        commit: (next, _previous, force) => {
+          navigationPolicy(next);
+          // From the local page, replace any pending attempt so the old URL/UA request cannot commit.
+          // Any other document (e.g. a consumed private deep link) is replaced by the configured target, never reloaded.
+          const current = contents.getURL();
+          if (recovery.document !== "application" || (current !== next.url && current !== debugUrl))
+            recovery.navigate(next.url);
+          else if (force) contents.reloadIgnoringCache();
+          else contents.reload();
+        },
       });
+      const watcher = watchConfig(config.file, () => live.refresh());
+      mainWindow.once("closed", watcher.close);
+      app.once("before-quit", watcher.close);
 
       void recovery.start(isDebug ? debugUrl : initialUrl);
-      initialUrl = launch.configuredUrl;
+      initialUrl = live.page.url;
     }
 
     return mainWindow;
@@ -540,7 +714,7 @@ function main() {
   // initialization and is ready to create browser windows.
   // Some APIs can only be used after this event occurs.
   app.whenReady().then(async () => {
-    session.defaultSession.setUserAgent(userAgent);
+    session.defaultSession.setUserAgent(page.userAgent);
     const inheritedCall = (contents) =>
       contents != null &&
       !contents.isDestroyed() &&

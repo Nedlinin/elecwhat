@@ -42,16 +42,18 @@ const fixture = () => {
 const run = async (data, current = () => true) => {
   const executed = [];
   const css = [];
-  await util.applyCustomization(config(data), {
+  const context = {
     frame: {
       executeJavaScript: async (code) => {
         if (code === "throws") throw new Error("script failure");
         executed.push(code);
       },
     },
-    contents: { insertCSS: async (text) => css.push(text) },
+    contents: { insertCSS: async (text) => `key-${css.push(text)}` },
     current,
-  });
+  };
+  await util.runUserScripts(data.scripts, context);
+  if (current()) await util.insertStylesheets(data.css, context);
   return { executed, css };
 };
 
@@ -164,6 +166,15 @@ test("invalid scripts, css, keys and icons-directory shapes fall back and keep u
   for (const bad of ["", "  ", 5, null, [], {}])
     assert.equal(util.iconsDirectory(config({ "icons-directory": bad })), fallback);
   assert.equal(util.iconsDirectory(config({})), fallback);
+});
+
+test("stylesheet insertion returns one owned key per inserted sheet", async () => {
+  const contents = { insertCSS: async (text) => `key:${text}` };
+  assert.deepEqual(await util.insertStylesheets(["a{}", 5, "b{}"], { contents, current: () => true }), [
+    "key:a{}",
+    "key:b{}",
+  ]);
+  assert.deepEqual(await util.insertStylesheets(undefined, { contents, current: () => true }), []);
 });
 
 test("customization stops when the page is no longer the current application document", async (t) => {

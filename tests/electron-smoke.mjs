@@ -35,7 +35,7 @@ async function smoke() {
     const destination = artifactDestination(process.argv, process.env);
     if (process.argv[process.argv.indexOf("--artifacts") + 1] === "all") {
       // Each suite writes its own evidence; the complete security run also exercises customization.
-      for (const suite of ["recovery", "desktop", "privacy", "security"]) await runChild("--artifacts", suite);
+      for (const suite of ["recovery", "desktop", "privacy", "live", "security"]) await runChild("--artifacts", suite);
       const read = (suite) => JSON.parse(readFileSync(path.join(destination, `${suite}.json`), "utf8"));
       const summary = {
         passed: true,
@@ -47,8 +47,10 @@ async function smoke() {
           desktop: "passed",
           privacy: "passed",
           customization: "passed",
+          liveConfiguration: "passed",
         },
         menuPolicy: read("privacy").menuPolicy,
+        liveConfiguration: read("live").boundaries,
       };
       writeFileSync(path.join(destination, "summary.json"), JSON.stringify(summary, null, 2) + "\n");
       console.log(`Electron all-feature artifacts written: ${JSON.stringify(summary.features)}`);
@@ -76,6 +78,14 @@ async function smoke() {
       console.log(
         `Notification evidence: ${JSON.stringify({ redaction: report.redaction, mute: report.mute, click: report.click })}`,
       );
+      app.quit();
+      return;
+    }
+    if (process.argv.includes("--fixture-live") || process.argv[process.argv.indexOf("--artifacts") + 1] === "live") {
+      const { liveChecks } = await import("./helpers/live-smoke.mjs");
+      const report = await liveChecks(destination);
+      writeEvidence(destination, report, "live");
+      console.log(`Electron live configuration checks passed: ${JSON.stringify(report.steps.map(({ name }) => name))}`);
       app.quit();
       return;
     }
@@ -159,6 +169,7 @@ async function smoke() {
         "--fixture-recovery",
         "--fixture-desktop",
         "--fixture-privacy",
+        "--fixture-live",
         "--fixture-customization=failures",
         "--fixture-customization=layout",
         "--fixture-customization=retry",

@@ -13,9 +13,10 @@ export async function until(predicate) {
   }
 }
 
-export async function userAgentChecks(fixture, window, override) {
+// `since` selects the first application request after a page-reload boundary.
+export async function userAgentChecks(fixture, window, override, since = 0) {
   const ua = await window.webContents.executeJavaScript("window.__firstUA");
-  const first = fixture.requests.find((request) => request.url === `${origin}/`);
+  const first = fixture.requests.slice(since).find((request) => request.url === `${origin}/`);
   assert.equal(first.userAgent, ua);
   assert.equal(window.webContents.getUserAgent(), ua);
   assert.equal(fixture.session.getUserAgent(), ua);

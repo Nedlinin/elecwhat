@@ -42,8 +42,10 @@ test("absent/refused/disconnected D-Bus is disabled before badge work and dispos
       ends++;
       connection.emit("end");
     };
-    connection.message = () => {
+    const counts = [];
+    connection.message = ({ body }) => {
       sends++;
+      counts.push(body[1][0][1][1]);
       if (failure === "send") throw new Error("Disconnected");
     };
     const bus = {
@@ -66,8 +68,9 @@ test("absent/refused/disconnected D-Bus is disabled before badge work and dispos
     else if (failure === "refused") reply(null, 3);
     else if (failure !== "request") {
       reply(null, 1);
+      assert.deepEqual(counts, [5], "readiness publishes the count observed before registration");
       integration.setBadgeCount(0);
-      assert.equal(sends, 1);
+      assert.equal(sends, failure === "send" ? 1 : 2);
       assert.equal(exported, 1);
       if (failure === "shutdown") integration.end();
     }

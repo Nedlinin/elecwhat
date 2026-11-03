@@ -13,8 +13,9 @@ async function run({ keys = {}, layout, esc = false, globals = {} } = {}) {
   const sandbox = {
     console: { log() {}, debug() {}, warn() {}, error() {} },
     setTimeout,
+    AbortController,
     document: { getElementById: () => null },
-    addEventListener: (type, listener, capture) => listeners.push({ type, listener, capture }),
+    addEventListener: (type, listener, options) => listeners.push(listen(type, listener, options)),
     navigator: { keyboard: layout },
     window: {
       ipc: {
@@ -29,13 +30,20 @@ async function run({ keys = {}, layout, esc = false, globals = {} } = {}) {
   await flush();
   const press = async (init) => {
     const event = { key: "", ctrlKey: false, shiftKey: false, altKey: false, metaKey: false, ...init };
-    for (const { type, listener } of listeners) if (type === "keydown") await listener(event);
+    for (const { type, listener, signal } of listeners)
+      if (type === "keydown" && !signal?.aborted) await listener(event);
     return event;
   };
   return { listeners, calls, press, context: sandbox };
 }
 
 const open = (url) => ({ action: "IPC", method: "open", args: [url] });
+const listen = (type, listener, options) => ({
+  type,
+  listener,
+  capture: typeof options === "object" ? options.capture : options,
+  signal: options?.signal,
+});
 
 test("absent or rejected keyboard layout map keeps shortcuts and Escape registration", async () => {
   const layouts = [
@@ -66,7 +74,8 @@ test("a failing key lookup still registers Escape handling", async () => {
     console: { log() {}, debug() {}, warn() {}, error() {} },
     document: { getElementById: () => null },
     navigator: {},
-    addEventListener: (type, listener, capture) => listeners.push({ type, capture, listener }),
+    AbortController,
+    addEventListener: (type, listener, options) => listeners.push(listen(type, listener, options)),
     window: {
       ipc: {
         stateGet: async (name) => (name === "keys" ? Promise.reject(new Error("rejected")) : true),
@@ -156,4 +165,43 @@ test("present WhatsApp globals still receive actions", async () => {
   vm.runInContext("ewCloseChat()", page.context);
   assert.deepEqual(actions, ["GO_TO_NEXT_CHAT", "CLOSE_CHAT"]);
   assert.deepEqual(opened, [chat]);
+});
+
+test("repeated setup replaces owned listeners with the latest bindings and Escape policy", async () => {
+  let keys = { "C 1": open("old") };
+  let esc = true;
+  const page = await run({ keys, esc: true });
+  page.context.window.ipc.stateGet = async (name) => (name === "keys" ? keys : esc);
+  keys = { "C 2": open("new") };
+  esc = false;
+  await vm.runInContext("ewSetup()", page.context);
+  const active = page.listeners.filter(({ signal }) => !signal?.aborted);
+  assert.equal(active.length, 1, "old shortcut and Escape listeners are removed");
+  await page.press({ key: "1", ctrlKey: true });
+  await page.press({ key: "2", ctrlKey: true });
+  assert.deepEqual(page.calls, ["new"]);
+  esc = true;
+  await vm.runInContext("ewSetup()", page.context);
+  assert.deepEqual(
+    page.listeners.filter(({ signal }) => !signal?.aborted).map(({ capture }) => capture ?? false),
+    [false, true],
+  );
+});
+
+test("a slow layout map from a replaced setup installs nothing", async () => {
+  const resolvers = [];
+  const page = await run({
+    keys: { "C 1": open("stale") },
+    layout: { getLayoutMap: () => new Promise((resolve) => resolvers.push(resolve)) },
+  });
+  page.context.window.ipc.stateGet = async (name) => (name === "keys" ? { "C 1": open("fresh") } : false);
+  const second = vm.runInContext("ewSetup()", page.context);
+  await flush();
+  resolvers[1](new Map());
+  await second;
+  resolvers[0](new Map());
+  await flush();
+  assert.equal(page.listeners.filter(({ signal }) => !signal?.aborted).length, 1);
+  await page.press({ key: "1", ctrlKey: true });
+  assert.deepEqual(page.calls, ["fresh"]);
 });
