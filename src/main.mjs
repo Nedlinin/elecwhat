@@ -6,8 +6,11 @@ import {
   bridgeStateKeys,
   isAppUrl,
   isBridgeSender,
+  isFaviconUrl,
+  isRecoverySender,
   isExternalUrl,
   permissionAllowed,
+  resolveLaunch,
   resolveUserAgent,
 } from "./web-policy.mjs";
 import {
@@ -34,18 +37,32 @@ import pkg from "../package.json" with { type: "json" };
 import { JsonConfig } from "./json-config.mjs";
 import { defaultKeys } from "./keys.mjs";
 import { Dbus } from "./dbus.mjs";
+import { Recovery } from "./recovery.mjs";
 
-function handleWhatsAppProtocol(window, url) {
+function handleWhatsAppProtocol(window, url, recovery) {
   const webUrl = convertWhatsAppUrl(url);
   if (webUrl) {
     consola.info("Loading WhatsApp deep link");
     windowShow(window);
     // is there a way to pass it to the webapp without reloading?
-    window.webContents.loadURL(webUrl).catch(() => consola.warn("Failed to load WhatsApp deep link"));
+    recovery.navigate(webUrl);
   }
 }
 
 function main() {
+  if (process.argv.includes("--quit")) {
+    app.quit();
+    return;
+  }
+  // shortcut: Electron's DidFinishNavigation warning includes private URLs; redact here until Electron fixes it.
+  const emitWarning = process.emitWarning.bind(process);
+  process.emitWarning = (warning, ...args) =>
+    emitWarning(
+      typeof warning === "string" && warning.startsWith("Failed to load URL:")
+        ? "Failed to load application page"
+        : warning,
+      ...args,
+    );
   consola.info("electron", process.versions.electron);
   const config = new JsonConfig(path.join(app.getPath("userData"), "config.json"));
 
@@ -83,6 +100,11 @@ function main() {
   if (config.get("quit-on-close", defaultQuitOnClose)) {
     state.showAtStartup = true;
   }
+  const configuredUrl = config.get("url", "https://web.whatsapp.com/");
+  const launch = resolveLaunch(process.argv, configuredUrl, state.showAtStartup);
+  state.showAtStartup = launch.visible;
+  let initialUrl = launch.initialUrl;
+  if (!isAppUrl(configuredUrl)) consola.warn("Unapproved startup URL; using the default WhatsApp page");
 
   const configuredUserAgent = config.get("user-agent");
   const userAgent = resolveUserAgent(process.versions.chrome, configuredUserAgent);
@@ -92,6 +114,8 @@ function main() {
   app.userAgentFallback = userAgent;
   const debugPath = path.join(app.getAppPath(), "static/debug.html");
   const debugUrl = isDebug ? pathToFileURL(debugPath).href : undefined;
+  const recoveryUrl = pathToFileURL(path.join(app.getAppPath(), "src-web/recovery.html")).href;
+  const controllers = new WeakMap();
   const isTrustedPage = (url) => isAppUrl(url) || (debugUrl !== undefined && url === debugUrl);
   const ownedContents = new Set();
   const callingContents = new Set();
@@ -111,13 +135,24 @@ function main() {
     const navigate = (event, url) => {
       if (event.isMainFrame === false) return;
       url ??= event.url;
+      if (contents.getURL() === recoveryUrl) {
+        event.preventDefault();
+        return;
+      }
       if (!isTrustedPage(url)) {
         event.preventDefault();
         openExternal(url);
       }
     };
     contents.on("will-frame-navigate", navigate);
-    contents.on("will-redirect", navigate);
+    contents.on("will-redirect", (event, url) => {
+      if (event.isMainFrame === false) return;
+      url ??= event.url;
+      if (!isTrustedPage(url)) {
+        event.preventDefault();
+        if (contents.getURL() !== recoveryUrl) openExternal(url);
+      }
+    });
     contents.setWindowOpenHandler(({ url }) => {
       if (!isAppUrl(contents.getURL()) || !(url === "about:blank" || isExternalUrl(url))) {
         return { action: "deny" };
@@ -220,9 +255,18 @@ function main() {
       }
     };
     const closeChat = () => {
+      const recovery = controllers.get(mainWindow);
+      if (
+        mainWindow.isDestroyed() ||
+        app.isQuiting ||
+        recovery?.document !== "application" ||
+        recovery.pending ||
+        recovery.status !== null
+      )
+        return;
       // or use https://www.electronjs.org/docs/latest/tutorial/ipc#pattern-3-main-to-renderer
-      mainWindow.webContents
-        .executeJavaScript("try { ewCloseChat() } catch { console.warn('Failed to close chat') }")
+      mainWindow.webContents.mainFrame
+        .executeJavaScript("Promise.resolve().then(() => globalThis.ewCloseChat?.())")
         .catch(() => consola.warn("Failed to close chat"));
     };
 
@@ -252,7 +296,7 @@ function main() {
       app.isQuiting = true;
     });
 
-    app.whenReady().then(() => {
+    {
       if (config.parseError) {
         const res = dialog.showMessageBoxSync({
           type: "error",
@@ -265,12 +309,15 @@ function main() {
         });
         if (res === 1) {
           app.quit();
+          return mainWindow;
         }
       }
       let dbus;
       if (config.get("dbus", true)) {
         dbus = new Dbus(mainWindow);
       }
+      mainWindow.once("closed", () => dbus?.end());
+      app.once("before-quit", () => dbus?.end());
       const handle = (channel, valid, handler) => {
         ipcMain.removeHandler(channel);
         ipcMain.handle(channel, (event, ...args) => {
@@ -337,109 +384,141 @@ function main() {
         return n;
       };
 
-      async function executeScript(data) {
+      const recovery = new Recovery(mainWindow.webContents, {
+        configuredUrl: launch.configuredUrl,
+        recoveryUrl,
+        debugUrl,
+        interval: config.get("retry-interval", 15000),
+        notify: () => notif({ body: "Failed to load" }).on("click", () => windowShow(mainWindow)),
+      });
+      controllers.set(mainWindow, recovery);
+      app.once("before-quit", () => recovery.dispose());
+      for (const [channel, handler] of [
+        ["recovery-state", () => recovery.status],
+        ["recovery-retry", () => recovery.retry()],
+      ]) {
+        ipcMain.removeHandler(channel);
+        ipcMain.handle(channel, (event, ...args) => {
+          if (!isRecoverySender(event, mainWindow, recoveryUrl) || args.length !== 0) {
+            throw new Error("Rejected IPC request");
+          }
+          return handler();
+        });
+      }
+
+      async function executeScript(data, frame) {
         try {
-          await mainWindow.webContents.executeJavaScript(data);
+          await frame.executeJavaScript(data);
         } catch (err) {
           consola.error("Failed to execute application script");
         }
       }
       mainWindow.webContents.on("did-finish-load", async (ev) => {
-        if (!isTrustedPage(mainWindow.webContents.getURL())) return;
-        consola.debug("did-finish-load");
-        // builtin scripts
-        const scripts = ["injected.js"];
-        consola.debug("load scripts", scripts);
-        for (const script of scripts) {
-          const filename = path.join(import.meta.dirname, "..", "src-web", script);
-          const data = readFileSync(filename, "utf-8");
-          await executeScript(data);
-        }
+        const generation = recovery.generation;
+        const frame = mainWindow.webContents.mainFrame;
+        const current = () =>
+          !mainWindow.isDestroyed() &&
+          !recovery.stopped &&
+          !recovery.pending &&
+          generation === recovery.generation &&
+          recovery.document === "application" &&
+          recovery.status === null &&
+          isTrustedPage(frame.url);
+        if (!current()) return;
+        try {
+          consola.debug("did-finish-load");
+          // builtin scripts
+          const scripts = ["injected.js"];
+          consola.debug("load scripts", scripts);
+          for (const script of scripts) {
+            const filename = path.join(import.meta.dirname, "..", "src-web", script);
+            const data = readFileSync(filename, "utf-8");
+            if (!current()) return;
+            await executeScript(data, frame);
+          }
 
-        // user scripts
-        const userScriptsPath = path.resolve(path.join(app.getPath("userData"), "user-scripts"));
-        for (let filename of config.get("scripts", [])) {
-          filename = replaceVariables(filename);
-          filename = path.resolve(filename);
-          consola.info("load user script", filename);
-          if (!filename.startsWith(userScriptsPath)) {
-            consola.error(`script must be in ${userScriptsPath}:`, filename);
-            continue;
-          }
-          if (!filename.endsWith(".js")) {
-            consola.error("script must end with .js", filename);
-            continue;
-          }
-          const data = readFileSync(filename, "utf-8");
-          if (data) {
-            await executeScript(data);
-          }
-        }
-        for (const css of config.get("css", [])) {
-          try {
-            let url = getUrl(css);
-            let data = null;
-            if (url) {
-              data = await loadUrl(url);
-            } else {
-              data = css;
+          // user scripts
+          const userScriptsPath = path.resolve(path.join(app.getPath("userData"), "user-scripts"));
+          for (let filename of config.get("scripts", [])) {
+            if (!current()) return;
+            filename = replaceVariables(filename);
+            filename = path.resolve(filename);
+            consola.info("load user script", filename);
+            if (!filename.startsWith(userScriptsPath)) {
+              consola.error(`script must be in ${userScriptsPath}:`, filename);
+              continue;
             }
-
+            if (!filename.endsWith(".js")) {
+              consola.error("script must end with .js", filename);
+              continue;
+            }
+            const data = readFileSync(filename, "utf-8");
             if (data) {
-              mainWindow.webContents.insertCSS(data);
+              await executeScript(data, frame);
             }
-          } catch (err) {
-            consola.error("Failed to insert stylesheet");
           }
+          for (const css of config.get("css", [])) {
+            if (!current()) return;
+            try {
+              let url = getUrl(css);
+              let data = null;
+              if (url) {
+                data = await loadUrl(url);
+              } else {
+                data = css;
+              }
+
+              if (data && current()) {
+                await mainWindow.webContents.insertCSS(data);
+              }
+            } catch (err) {
+              consola.error("Failed to insert stylesheet");
+            }
+          }
+        } catch {
+          consola.warn("Failed to customize application page");
         }
       });
 
-      let newestIcon = null;
+      let iconGeneration = 0;
       mainWindow.webContents.on("page-favicon-updated", async (ev, favicons) => {
+        if (recovery.status !== null) return;
+        if (recovery.document !== "application" || recovery.pending || !isAppUrl(mainWindow.webContents.getURL()))
+          return;
         if (favicons.length > 0) {
           const lastFaviconUrl = favicons[favicons.length - 1];
-          newestIcon = lastFaviconUrl;
-          const img = await getIcon(lastFaviconUrl, state);
-          // test that the icon corresponds to the last emitted event
-          // sometimes an old icon takes time to download and arrives late
-          if (img && lastFaviconUrl === newestIcon) {
-            tray.setImage(img);
-            // we could also extract it from the page title, may be more reliable
-            const unreadCount = getUnreadCountFromFavicon(lastFaviconUrl);
-            app.setBadgeCount(unreadCount); // libunity
-            dbus?.setBadgeCount(unreadCount); // gnome, kde
+          if (!isFaviconUrl(lastFaviconUrl)) return;
+          const newest = ++iconGeneration;
+          const navigation = recovery.generation;
+          const unreadCount = getUnreadCountFromFavicon(lastFaviconUrl);
+          app.setBadgeCount(unreadCount);
+          dbus?.setBadgeCount(unreadCount);
+          tray.setToolTip(unreadCount ? `${pkg.name} (${unreadCount})` : pkg.name);
+          try {
+            const img = await getIcon(lastFaviconUrl, state);
+            // test that the icon corresponds to the last emitted event
+            // sometimes an old icon takes time to download and arrives late
+            if (
+              img &&
+              !img.isEmpty() &&
+              newest === iconGeneration &&
+              navigation === recovery.generation &&
+              !mainWindow.isDestroyed() &&
+              !recovery.stopped &&
+              recovery.document === "application"
+            ) {
+              tray.setImage(img);
+              // we could also extract it from the page title, may be more reliable
+            }
+          } catch {
+            consola.warn("Failed to update favicon");
           }
         }
       });
 
-      let url = config.get("url", "https://web.whatsapp.com/");
-      if (!isAppUrl(url)) {
-        consola.warn("Unapproved startup URL; using the default WhatsApp page");
-        url = "https://web.whatsapp.com/";
-      }
-      mainWindow.webContents.on("did-fail-load", async (ev) => {
-        consola.warn("did-fail-load");
-        notif({
-          body: "Failed to load",
-        }).on("click", () => {
-          windowShow(mainWindow);
-        });
-
-        setTimeout(
-          () => {
-            consola.info("retry");
-            mainWindow.webContents.loadURL(url).catch(() => consola.warn("Failed to reload WhatsApp page"));
-          },
-          config.get("retry-interval", 15000),
-        );
-      });
-
-      if (isDebug) {
-        mainWindow.webContents.loadFile(debugPath).catch(() => consola.warn("Failed to load debug page"));
-      } else {
-        mainWindow.webContents.loadURL(url).catch(() => consola.warn("Failed to load WhatsApp page"));
-      }
-    });
+      void recovery.start(isDebug ? debugUrl : initialUrl);
+      initialUrl = launch.configuredUrl;
+    }
 
     return mainWindow;
   };
@@ -481,12 +560,6 @@ function main() {
     });
     let window = await createWindow();
 
-    // Check if app was launched with a whatsapp: URL scheme
-    const whatsappUrl = process.argv.find((arg) => arg.startsWith(`${urlScheme}:`));
-    if (whatsappUrl) {
-      handleWhatsAppProtocol(window, whatsappUrl);
-    }
-
     addAboutMenuItem();
     app.on("activate", async () => {
       // On macOS it's common to re-create a window in the app when the
@@ -498,12 +571,16 @@ function main() {
 
     app.on("second-instance", (event, commandLine, workingDirectory, additionalData) => {
       consola.debug("second-instance");
+      if (commandLine.includes("--quit")) {
+        app.quit();
+        return;
+      }
 
       if (window) {
         // Check for whatsapp: protocol URLs
         const whatsappUrl = commandLine.find((arg) => arg.startsWith(`${urlScheme}:`));
         if (whatsappUrl) {
-          handleWhatsAppProtocol(window, whatsappUrl);
+          handleWhatsAppProtocol(window, whatsappUrl, controllers.get(window));
           return;
         }
 
@@ -515,8 +592,6 @@ function main() {
           } else {
             windowShow(window);
           }
-        } else if (commandLine.includes("--quit")) {
-          app.quit();
         } else {
           // --show
           windowShow(window);

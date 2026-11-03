@@ -12,6 +12,7 @@ export class Dbus {
   sessionBus = null;
   window = null;
   serialCounter = 0;
+  ready = false;
 
   constructor(window) {
     if (os.platform() !== "linux") {
@@ -29,77 +30,104 @@ export class Dbus {
       consola.error("DBus: not connected to session bus");
       return;
     }
-    this.sessionBus.requestName(SERVICE_NAME, 0x4, (err, retCode) => {
-      if (err) {
-        consola.error("Error DBus:", err);
-        return;
-      }
-
-      if (retCode !== 1) {
-        return;
-      }
-
-      this.sessionBus?.exportInterface(
-        {
-          Show: () => {
-            if (this.window) windowShow(this.window);
-          },
-          Hide: () => {
-            this.window?.hide();
-          },
-          Visible: () => {
-            return this.window?.isVisible() ?? false;
-          },
-          ToggleVisibility: () => {
-            if (this.window) return toggleVisibility(this.window);
-            else return false;
-          },
-          Quit: () => {
-            app.quit();
-          },
-        },
-        OBJECT_PATH,
-        {
-          name: SERVICE_NAME,
-          methods: {
-            Show: ["", ""],
-            Hide: ["", ""],
-            ToggleVisibility: ["", "b"],
-            Visible: ["", "b"],
-            Quit: ["", ""],
-          },
-        },
-      );
-
-      consola.info("DBus registered:", SERVICE_NAME);
-    });
+    const bus = this.sessionBus;
+    const disable = () => {
+      if (this.sessionBus !== bus) return;
+      consola.warn("DBus integration unavailable");
+      this.end();
+    };
+    // Install before requestName: connection/handshake failures arrive asynchronously without a request callback.
+    bus.connection.on("error", disable);
+    bus.connection.on("end", disable);
+    bus.connection.on("close", disable);
+    try {
+      bus.requestName(SERVICE_NAME, 0x4, (err, retCode) => {
+        if (this.sessionBus !== bus) return;
+        if (err || retCode !== 1) {
+          disable();
+          return;
+        }
+        try {
+          bus.exportInterface(
+            {
+              Show: () => {
+                if (this.window) windowShow(this.window);
+              },
+              Hide: () => {
+                this.window?.hide();
+              },
+              Visible: () => {
+                return this.window?.isVisible() ?? false;
+              },
+              ToggleVisibility: () => {
+                if (this.window) return toggleVisibility(this.window);
+                else return false;
+              },
+              Quit: () => {
+                app.quit();
+              },
+            },
+            OBJECT_PATH,
+            {
+              name: SERVICE_NAME,
+              methods: {
+                Show: ["", ""],
+                Hide: ["", ""],
+                ToggleVisibility: ["", "b"],
+                Visible: ["", "b"],
+                Quit: ["", ""],
+              },
+            },
+          );
+          this.ready = true;
+          consola.info("DBus registered:", SERVICE_NAME);
+        } catch {
+          disable();
+        }
+      });
+    } catch {
+      disable();
+    }
   }
 
   setBadgeCount(number) {
+    if (!this.ready || !this.sessionBus) return;
     // https://wiki.ubuntu.com/Unity/LauncherAPI
     // gnome dash-to-dock: https://github.com/micheleg/dash-to-dock/blob/b96a003bec758fc35efb0f4e5134030a921c418b/launcherAPI.js#L14-L21
     // kde plasma: https://github.com/KDE/plasma-desktop/commit/e284e9dc17051f22d05985e218fa44ddaba78de5
     const hint = process.env.BAMF_DESKTOP_FILE_HINT;
     const snap = process.env.SNAP;
     const desktopFile = hint ? path.basename(hint) : snap ? "elecwhat_elecwhat.desktop" : "elecwhat.desktop";
-    this.sessionBus?.connection.message({
-      type: dbus.messageType.signal,
-      serial: ++this.serialCounter,
-      path: "/",
-      interface: "com.canonical.Unity.LauncherEntry",
-      member: "Update",
-      signature: "sa{sv}",
-      body: [
-        `application://${desktopFile}`,
-        [
-          ["count", ["x", number]],
-          ["count-visible", ["b", number !== 0]],
+    try {
+      this.sessionBus.connection.message({
+        type: dbus.messageType.signal,
+        serial: ++this.serialCounter,
+        path: "/",
+        interface: "com.canonical.Unity.LauncherEntry",
+        member: "Update",
+        signature: "sa{sv}",
+        body: [
+          `application://${desktopFile}`,
+          [
+            ["count", ["x", number]],
+            ["count-visible", ["b", number !== 0]],
+          ],
         ],
-      ],
-    });
+      });
+    } catch {
+      this.end();
+    }
   }
 
   end() {
-    this.sessionBus?.connection.end();
+    const bus = this.sessionBus;
+    this.sessionBus = null;
+    this.ready = false;
+    this.window = null;
+    try {
+      bus?.connection.end();
+    } catch {
+      // Disposal also covers a transport that is already disconnected.
+    }
   }
 }

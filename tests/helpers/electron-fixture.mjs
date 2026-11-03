@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { app, BrowserWindow, session, shell, Notification } from "electron";
+import { app, BrowserWindow, session, shell, Notification, crashReporter } from "electron";
 import { consola } from "consola";
+import { isAppUrl } from "../../src/web-policy.mjs";
 
 export const origin = "https://web.whatsapp.com";
 export const phone = "155599988877766";
@@ -17,15 +18,17 @@ window.__firstUA = navigator.userAgent;
 window.importDefault = () => () => {};
 </script><textarea>Test</textarea>`;
 
-export async function createFixture(config = {}, { debug = false } = {}) {
+export async function createFixture(config = {}, { debug = false, recovery = false } = {}) {
   assert.equal(process.env.DEBUG, undefined, "The fixture controls debug mode");
   if (debug) process.env.DEBUG = "1";
   const profile = mkdtempSync(path.join(tmpdir(), "elecwhat-smoke-"));
   // Electron's smoke entrypoint lives in tests; model the production app root.
   app.getAppPath = () => path.resolve(import.meta.dirname, "../..");
   app.setPath("userData", profile);
-  app.commandLine.appendSwitch("ozone-platform", "x11");
-  app.disableHardwareAcceleration();
+  const crashes = path.join(profile, "crashes");
+  mkdirSync(crashes);
+  app.setPath("crashDumps", crashes);
+  if (recovery) crashReporter.start({ uploadToServer: false, ignoreSystemCrashHandler: true });
   writeFileSync(
     path.join(profile, "config.json"),
     JSON.stringify({
@@ -45,12 +48,21 @@ export async function createFixture(config = {}, { debug = false } = {}) {
   );
   const errors = [];
   const logs = [];
+  process.on("warning", (warning) => logs.push(warning.message));
   const external = [];
   const requests = [];
   const routes = new Map();
   const permissions = {};
   const popups = [];
-  const watchdog = setTimeout(() => fail(new Error("Electron smoke test timed out")), 60000);
+  const commits = [];
+  const navigations = [];
+  const notifications = [];
+  const windows = [];
+  app.on("browser-window-created", (_event, window) => {
+    windows.push({ userAgent: app.userAgentFallback, visible: window.isVisible(), time: Date.now() });
+  });
+  let expectedCrashes = 0;
+  const watchdog = setTimeout(() => fail(new Error("Electron smoke test timed out")), 120000);
   const fail = (error) => {
     console.error(error);
     app.exit(1);
@@ -67,13 +79,28 @@ export async function createFixture(config = {}, { debug = false } = {}) {
     throw new Error("Protocol registration is forbidden in tests");
   };
   shell.openExternal = async (url) => external.push(url);
-  Notification.prototype.show = () => {
+  Notification.prototype.show = function () {
+    if (recovery) {
+      notifications.push(true);
+      return;
+    }
     throw new Error("Real notifications are forbidden in tests");
   };
   consola.addReporter({ log: (entry) => logs.push(entry.args.map(String).join(" ")) });
   app.on("web-contents-created", (_event, contents) => {
     contents.on("preload-error", (_event, _preload, error) => errors.push(String(error)));
-    contents.on("render-process-gone", (_event, details) => errors.push(`Renderer exited: ${details.reason}`));
+    contents.on("render-process-gone", (_event, details) => {
+      if (expectedCrashes > 0) expectedCrashes--;
+      else errors.push(`Renderer exited: ${details.reason}`);
+    });
+    contents.on("did-frame-navigate", (_event, url, _code, _text, main) => {
+      if (main) commits.push({ url, time: Date.now() });
+    });
+    const loadURL = contents.loadURL.bind(contents);
+    contents.loadURL = (url, options) => {
+      navigations.push({ url, time: Date.now(), userAgent: contents.getUserAgent() });
+      return loadURL(url, options);
+    };
     contents.on("console-message", (details) => logs.push(details.message));
     const setWindowOpenHandler = contents.setWindowOpenHandler.bind(contents);
     contents.setWindowOpenHandler = (handler) =>
@@ -135,13 +162,26 @@ export async function createFixture(config = {}, { debug = false } = {}) {
     errors,
     permissions,
     popups,
+    commits,
+    navigations,
+    notifications,
+    windows,
+    expectCrash() {
+      expectedCrashes++;
+    },
     session: ses,
-    async start() {
+    async start({ application = true } = {}) {
       const created = once(app, "browser-window-created");
       await import("../../src/main.mjs");
       const [, window] = await created;
-      await once(window.webContents, "did-finish-load");
-      await window.webContents.executeJavaScript("window.ipc.stateGet('keys')");
+      do {
+        await once(window.webContents, "did-finish-load");
+      } while (
+        application &&
+        !(isAppUrl(window.webContents.mainFrame.url) && isAppUrl(window.webContents.mainFrame.origin)) &&
+        !(debug && window.webContents.mainFrame.url.endsWith("/static/debug.html"))
+      );
+      if (application) await window.webContents.executeJavaScript("window.ipc.stateGet('keys')");
       return window;
     },
     async assertHealthy() {

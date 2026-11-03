@@ -1,4 +1,44 @@
 const appOrigin = "https://web.whatsapp.com";
+export const urlScheme = "whatsapp";
+
+export function convertWhatsAppUrl(value) {
+  try {
+    if (typeof value !== "string" || !value.startsWith(`${urlScheme}:`) || /[\x00-\x1f\x7f]/.test(value)) return null;
+    const url = new URL(value);
+    if (url.username || url.password || url.port) return null;
+    const target = new URL(`${appOrigin}/${url.hostname}${url.pathname}${url.search}${url.hash}`).href;
+    return isAppUrl(target) ? target : null;
+  } catch {
+    return null;
+  }
+}
+
+export function resolveLaunch(args, configuredUrl, visible) {
+  const url = isAppUrl(configuredUrl) ? new URL(configuredUrl).href : `${appOrigin}/`;
+  const deepLink = args.map(convertWhatsAppUrl).find(Boolean);
+  return {
+    visible: args.includes("--hide") ? false : args.includes("--show") || args.includes("--toggle") ? true : visible,
+    configuredUrl: url,
+    initialUrl: deepLink ?? url,
+  };
+}
+
+export function classifyDocument(url, recoveryUrl, debugUrl) {
+  if (url === recoveryUrl) return "recovery";
+  if (isAppUrl(url) || (debugUrl !== undefined && url === debugUrl)) return "application";
+  return "foreign";
+}
+
+export function isRecoverySender(event, window, recoveryUrl) {
+  return (
+    window != null &&
+    !window.isDestroyed() &&
+    event.sender === window.webContents &&
+    event.senderFrame != null &&
+    event.senderFrame === window.webContents.mainFrame &&
+    event.senderFrame.url === recoveryUrl
+  );
+}
 
 function parsedUrl(value) {
   if (typeof value !== "string" || /[\x00-\x20\x7f]/.test(value)) return null;

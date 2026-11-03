@@ -2,10 +2,24 @@ const { contextBridge, ipcRenderer, webFrame } = require("electron");
 
 // const { isDebug } = require("../src/util.mjs");
 const isDebug = process?.env?.DEBUG == 1;
+const recoveryPage =
+  location.protocol === "file:" &&
+  location.pathname.endsWith("/src-web/recovery.html") &&
+  !location.search &&
+  !location.hash;
+
+if (process.isMainFrame && recoveryPage) {
+  contextBridge.exposeInMainWorld("recovery", {
+    state: () => ipcRenderer.invoke("recovery-state"),
+    retry: () => ipcRenderer.invoke("recovery-retry"),
+    onStatus: (callback) => ipcRenderer.on("recovery-status", (_event, status) => callback(status)),
+  });
+}
 
 if (
   process.isMainFrame &&
-  (location.origin === "https://web.whatsapp.com" || (isDebug && location.protocol === "file:"))
+  (location.origin === "https://web.whatsapp.com" ||
+    (isDebug && location.protocol === "file:" && location.pathname.endsWith("/static/debug.html")))
 ) {
   contextBridge.exposeInMainWorld("ipc", {
     debug: isDebug,

@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { consola } from "consola";
 import sharp from "sharp";
+export { convertWhatsAppUrl, urlScheme } from "./web-policy.mjs";
 
 export const toggleVisibility = function (window) {
   consola.debug("toggleVisibility");
@@ -137,6 +138,7 @@ export async function getIcon(url, state) {
     }
   }
   const image = nativeImage.createFromBuffer(buffer);
+  if (image.isEmpty()) return null;
   consola.debug("nativeImage size", image.getSize());
   iconCache.set(url, image);
   return image;
@@ -157,22 +159,4 @@ export function loadTranslations(locale) {
 export function getUnreadCountFromFavicon(faviconUrl) {
   const match = faviconUrl.match(/https:\/\/web\.whatsapp\.com\/favicon\/1x\/f(\d+)\//);
   return match ? parseInt(match[1], 10) : 0;
-}
-
-export const urlScheme = "whatsapp";
-export function convertWhatsAppUrl(url) {
-  try {
-    if (typeof url !== "string" || !url.startsWith(`${urlScheme}:`) || /[\x00-\x1f\x7f]/.test(url)) {
-      return null;
-    }
-    // Convert whatsapp://send/?... to https://web.whatsapp.com/send?...
-    // "send" is parsed as the hostname, not the path
-    const whatsappUrl = new URL(url);
-    if (whatsappUrl.username || whatsappUrl.password || whatsappUrl.port) return null;
-    const webUrl = `https://web.whatsapp.com/${whatsappUrl.hostname}${whatsappUrl.pathname}${whatsappUrl.search}${whatsappUrl.hash}`;
-    return webUrl;
-  } catch (err) {
-    consola.warn("Failed to convert WhatsApp URL");
-    return null;
-  }
 }

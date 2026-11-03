@@ -6,10 +6,53 @@ import { app } from "electron";
 import { artifactDestination, writeEvidence } from "./helpers/artifacts.mjs";
 import { createFixture, phone, message } from "./helpers/electron-fixture.mjs";
 
+// Set platform switches before dynamic fixture imports can let Electron become ready.
+app.commandLine.appendSwitch("ozone-platform", "x11");
+app.disableHardwareAcceleration();
+
+async function runChild(flag) {
+  const child = spawn(process.execPath, [import.meta.filename, flag], {
+    env: process.env,
+    stdio: ["ignore", "inherit", "inherit", "ipc"],
+  });
+  let report;
+  child.on("message", (message) => {
+    report = message;
+  });
+  const code = await new Promise((resolve, reject) => {
+    child.once("error", reject);
+    child.once("exit", resolve);
+  });
+  assert.equal(code, 0, `Fixture failed: ${flag}`);
+  return { exitCode: code, ...report };
+}
+
 async function smoke() {
   try {
     // Validate the destination before creating a profile, fixtures, or evidence.
     const destination = artifactDestination(process.argv, process.env);
+    const cliCase = process.argv.find((arg) => arg.startsWith("--fixture-cli="))?.split("=")[1];
+    const recoveryCase =
+      process.argv.includes("--fixture-recovery") ||
+      process.argv[process.argv.indexOf("--artifacts") + 1] === "recovery";
+    if (cliCase || recoveryCase) {
+      const { cliCheck, recoveryChecks } = await import("./helpers/recovery-smoke.mjs");
+      if (cliCase) {
+        await cliCheck(cliCase);
+        return;
+      }
+      const report = await recoveryChecks(destination);
+      report.cli = {};
+      for (const flag of ["hide", "show", "toggle", "quit", "deep-failure"]) {
+        const result = await runChild(`--fixture-cli=${flag}`);
+        assert.ok(Object.keys(result).length > 1, `Missing CLI observations: ${flag}`);
+        report.cli[flag] = result;
+      }
+      writeEvidence(destination, report, "recovery");
+      console.log("Electron recovery, connecting deadline, unread and CLI checks passed");
+      app.quit();
+      return;
+    }
     const overrideCase = process.argv.includes("--fixture-user-agent-override");
     const invalidCase = process.argv.includes("--fixture-invalid-user-agent");
     const startupCase = process.argv.includes("--fixture-invalid-startup-url");
@@ -58,16 +101,9 @@ async function smoke() {
         "--fixture-invalid-user-agent",
         "--fixture-invalid-startup-url",
         "--fixture-debug-path",
+        "--fixture-recovery",
       ]) {
-        const child = spawn(process.execPath, [import.meta.filename, flag], {
-          env: process.env,
-          stdio: "inherit",
-        });
-        const code = await new Promise((resolve, reject) => {
-          child.once("error", reject);
-          child.once("exit", resolve);
-        });
-        assert.equal(code, 0, `Configuration fixture failed: ${flag}`);
+        await runChild(flag);
       }
     }
     await fixture.assertHealthy();
