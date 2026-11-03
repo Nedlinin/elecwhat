@@ -1,4 +1,5 @@
-import { Menu, MenuItem, app, nativeImage, net } from "electron";
+import { Menu, MenuItem, app, nativeImage, net, session } from "electron";
+import { fetchFavicon, isFaviconUrl } from "./web-policy.mjs";
 import { JsonConfig } from "./json-config.mjs";
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -52,7 +53,7 @@ export async function loadUrl(url, protocols = ["file:", "https:"]) {
     consola.debug("load from file", path);
     data = readFileSync(path, "utf-8");
   } else if (url.protocol == "https:") {
-    consola.debug("load from", url.href);
+    consola.debug("load remote stylesheet");
     const res = await net.fetch(url.href);
     if (res.ok) {
       data = await res.text();
@@ -86,7 +87,6 @@ export function getUserIcon(url, state) {
   }
   const dir = state.iconsDir;
   const filePath = path.join(dir, `${basename}.png`);
-  consola.debug("favicon", basename, filePath);
   try {
     const buffer = readFileSync(filePath);
     const icon = nativeImage.createFromBuffer(buffer);
@@ -102,6 +102,7 @@ export function getUserIcon(url, state) {
 const iconCache = new Map();
 
 export async function getIcon(url, state) {
+  if (!isFaviconUrl(url)) return null;
   const userIcon = getUserIcon(url, state);
   if (userIcon) {
     return userIcon;
@@ -113,32 +114,32 @@ export async function getIcon(url, state) {
   if (iconCache.has(url)) {
     return iconCache.get(url);
   }
-  const re = /https:\/\/(static\.whatsapp\.net|web\.whatsapp\.com)\//;
-
-  consola.debug("url", url);
-  if (url && re.test(url)) {
-    const r = await fetch(url, {
-      headers: { "User-Agent": state.userAgent },
-    });
-    if (!r.ok) {
-      consola.error("fetch", url, r.status, r.statusText);
+  let response;
+  try {
+    response = await fetchFavicon(url, (options) => net.request({ ...options, session: session.defaultSession }));
+  } catch {
+    consola.warn("Failed to fetch favicon");
+    return null;
+  }
+  if (!response) return null;
+  let { buffer, contentType } = response;
+  const isWebp =
+    url.endsWith(".webp") ||
+    contentType?.includes("image/webp") ||
+    (buffer.length >= 12 && buffer.toString("ascii", 0, 4) === "RIFF" && buffer.toString("ascii", 8, 12) === "WEBP");
+  if (isWebp) {
+    consola.debug("convert favicon webp");
+    try {
+      buffer = await sharp(buffer).png().toBuffer();
+    } catch {
+      consola.warn("Failed to decode favicon WebP");
       return null;
     }
-    const ab = await r.arrayBuffer();
-    let buffer = Buffer.from(ab);
-    const isWebp =
-      url.endsWith(".webp") ||
-      r.headers.get("content-type")?.includes("image/webp") ||
-      (buffer.length >= 12 && buffer.toString("ascii", 0, 4) === "RIFF" && buffer.toString("ascii", 8, 12) === "WEBP");
-    if (isWebp) {
-      consola.debug("convert webp", url);
-      buffer = await sharp(buffer).png().toBuffer();
-    }
-    const image = nativeImage.createFromBuffer(buffer);
-    consola.debug("nativeImage size", image.getSize());
-    iconCache.set(url, image);
-    return image;
   }
+  const image = nativeImage.createFromBuffer(buffer);
+  consola.debug("nativeImage size", image.getSize());
+  iconCache.set(url, image);
+  return image;
 }
 
 export function loadTranslations(locale) {
@@ -161,17 +162,17 @@ export function getUnreadCountFromFavicon(faviconUrl) {
 export const urlScheme = "whatsapp";
 export function convertWhatsAppUrl(url) {
   try {
-    if (!url.startsWith(`${urlScheme}:`)) {
+    if (typeof url !== "string" || !url.startsWith(`${urlScheme}:`) || /[\x00-\x1f\x7f]/.test(url)) {
       return null;
     }
     // Convert whatsapp://send/?... to https://web.whatsapp.com/send?...
     // "send" is parsed as the hostname, not the path
     const whatsappUrl = new URL(url);
+    if (whatsappUrl.username || whatsappUrl.password || whatsappUrl.port) return null;
     const webUrl = `https://web.whatsapp.com/${whatsappUrl.hostname}${whatsappUrl.pathname}${whatsappUrl.search}${whatsappUrl.hash}`;
-    consola.info("Converting whatsapp:// URL:", url, "->", webUrl);
     return webUrl;
   } catch (err) {
-    consola.error("Failed to convert whatsapp URL:", url, err);
+    consola.warn("Failed to convert WhatsApp URL");
     return null;
   }
 }

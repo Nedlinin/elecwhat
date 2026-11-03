@@ -1,6 +1,15 @@
 import { app, BrowserWindow, session, Menu, Tray, ipcMain, shell, Notification, dialog } from "electron";
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
+import {
+  bridgeStateKeys,
+  isAppUrl,
+  isBridgeSender,
+  isExternalUrl,
+  permissionAllowed,
+  resolveUserAgent,
+} from "./web-policy.mjs";
 import {
   addAboutMenuItem,
   isDebug,
@@ -26,16 +35,13 @@ import { JsonConfig } from "./json-config.mjs";
 import { defaultKeys } from "./keys.mjs";
 import { Dbus } from "./dbus.mjs";
 
-const defaultUserAgent =
-  "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36";
-
 function handleWhatsAppProtocol(window, url) {
   const webUrl = convertWhatsAppUrl(url);
   if (webUrl) {
-    consola.info("Loading WhatsApp URL:", webUrl);
+    consola.info("Loading WhatsApp deep link");
     windowShow(window);
     // is there a way to pass it to the webapp without reloading?
-    window.webContents.loadURL(webUrl);
+    window.webContents.loadURL(webUrl).catch(() => consola.warn("Failed to load WhatsApp deep link"));
   }
 }
 
@@ -69,9 +75,6 @@ function main() {
     get keys() {
       return { ...defaultKeys, ...config.get("keys", {}) };
     },
-    get userAgent() {
-      return config.get("user-agent", defaultUserAgent);
-    },
     get iconsDir() {
       return config.get("icons-directory", path.join(app.getPath("userData"), "user-icons"));
     },
@@ -80,6 +83,82 @@ function main() {
   if (config.get("quit-on-close", defaultQuitOnClose)) {
     state.showAtStartup = true;
   }
+
+  const configuredUserAgent = config.get("user-agent");
+  const userAgent = resolveUserAgent(process.versions.chrome, configuredUserAgent);
+  if (configuredUserAgent !== undefined && configuredUserAgent !== userAgent) {
+    consola.warn("Invalid user-agent override; using the default");
+  }
+  app.userAgentFallback = userAgent;
+  const debugPath = path.join(app.getAppPath(), "static/debug.html");
+  const debugUrl = isDebug ? pathToFileURL(debugPath).href : undefined;
+  const isTrustedPage = (url) => isAppUrl(url) || (debugUrl !== undefined && url === debugUrl);
+  const ownedContents = new Set();
+  const callingContents = new Set();
+  const openExternal = (url) => {
+    if (isExternalUrl(url)) {
+      shell.openExternal(url).catch(() => consola.warn("Failed to open external link"));
+    }
+  };
+  const protectWindow = (window, calling = false) => {
+    const contents = window.webContents;
+    ownedContents.add(contents);
+    if (calling) callingContents.add(contents);
+    contents.once("destroyed", () => {
+      ownedContents.delete(contents);
+      callingContents.delete(contents);
+    });
+    const navigate = (event, url) => {
+      if (event.isMainFrame === false) return;
+      url ??= event.url;
+      if (!isTrustedPage(url)) {
+        event.preventDefault();
+        openExternal(url);
+      }
+    };
+    contents.on("will-frame-navigate", navigate);
+    contents.on("will-redirect", navigate);
+    contents.setWindowOpenHandler(({ url }) => {
+      if (!isAppUrl(contents.getURL()) || !(url === "about:blank" || isExternalUrl(url))) {
+        return { action: "deny" };
+      }
+      return {
+        action: "allow",
+        overrideBrowserWindowOptions: {
+          webPreferences: { preload: undefined, nodeIntegration: false, contextIsolation: true, sandbox: true },
+        },
+        createWindow: (options) => {
+          const popup = options.webContents;
+          const authorize = (creator, event) => {
+            const trusted =
+              !contents.isDestroyed() &&
+              ownedContents.has(contents) &&
+              creator != null &&
+              creator === contents.mainFrame &&
+              isAppUrl(creator.url) &&
+              isAppUrl(creator.origin) &&
+              (event === undefined || (event.isMainFrame && event.url === url));
+            if (trusted && (url === "about:blank" || isAppUrl(url))) {
+              const child = new BrowserWindow(options);
+              protectWindow(child, true);
+            } else {
+              event?.preventDefault();
+              popup.on("will-frame-navigate", (navigation) => navigation.preventDefault());
+              if (trusted) openExternal(url);
+              // Return the native WebContents before disposing it; never create UI for rejected/external requests.
+              setImmediate(() => {
+                if (!popup.isDestroyed()) popup.destroy();
+              });
+            }
+          };
+          // noopener removes opener; only its first navigation can identify the creator. Blank has no navigation.
+          if (popup.opener || url === "about:blank") authorize(popup.opener);
+          else popup.once("will-frame-navigate", (event) => authorize(event.initiator, event));
+          return popup;
+        },
+      };
+    });
+  };
 
   const createWindow = async () => {
     // Create the browser window.
@@ -92,6 +171,7 @@ function main() {
       autoHideMenuBar: config.get("menu-bar-auto-hide", true),
       ...state.windowBounds,
     });
+    protectWindow(mainWindow);
 
     if (!config.get("menu-bar", true)) {
       mainWindow.removeMenu();
@@ -134,11 +214,6 @@ function main() {
       labels: translations,
     });
 
-    session.defaultSession.webRequest.onBeforeSendHeaders((details, callback) => {
-      details.requestHeaders["User-Agent"] = state.userAgent;
-      callback({ cancel: false, requestHeaders: details.requestHeaders });
-    });
-
     const saveBounds = () => {
       if (!isDebug && !mainWindow.isMinimized()) {
         persistState.set("window-bounds", mainWindow.getBounds());
@@ -146,7 +221,9 @@ function main() {
     };
     const closeChat = () => {
       // or use https://www.electronjs.org/docs/latest/tutorial/ipc#pattern-3-main-to-renderer
-      mainWindow.webContents.executeJavaScript("ewCloseChat()");
+      mainWindow.webContents
+        .executeJavaScript("try { ewCloseChat() } catch { console.warn('Failed to close chat') }")
+        .catch(() => consola.warn("Failed to close chat"));
     };
 
     const debounced = debounce(saveBounds, 1000);
@@ -194,23 +271,25 @@ function main() {
       if (config.get("dbus", true)) {
         dbus = new Dbus(mainWindow);
       }
-      if (isDebug) {
-        ipcMain.handle("ping", () => "pong");
-      }
-      ipcMain.handle("notifyEv", (ev, argsJson) => {
-        windowShow(mainWindow);
-      });
-      ipcMain.handle("open", (ev, url) => {
-        consola.debug("url", url);
-        shell.openExternal(url);
-      });
-      ipcMain.handle("stateGet", (ev, name) => {
-        consola.debug("stateGet", name);
-        return state[name];
-      });
-      ipcMain.handle("windowToggle", () => {
-        toggleVisibility(mainWindow);
-      });
+      const handle = (channel, valid, handler) => {
+        ipcMain.removeHandler(channel);
+        ipcMain.handle(channel, (event, ...args) => {
+          if (!isBridgeSender(event, mainWindow, debugUrl) || !valid(args)) {
+            throw new Error("Rejected IPC request");
+          }
+          return handler(...args);
+        });
+      };
+      const noArgs = (args) => args.length === 0;
+      if (isDebug) handle("ping", noArgs, () => "pong");
+      handle("notifyEv", noArgs, () => windowShow(mainWindow));
+      handle("open", (args) => args.length === 1 && isExternalUrl(args[0]), openExternal);
+      handle(
+        "stateGet",
+        (args) => args.length === 1 && typeof args[0] === "string" && bridgeStateKeys.has(args[0]),
+        (name) => state[name],
+      );
+      handle("windowToggle", noArgs, () => toggleVisibility(mainWindow));
 
       const trayIcon = getUserIcon("app", state) || path.join(import.meta.dirname, "..", "static", "app.png");
       const tray = new Tray(trayIcon);
@@ -262,10 +341,11 @@ function main() {
         try {
           await mainWindow.webContents.executeJavaScript(data);
         } catch (err) {
-          consola.error("executeJavaScript", err);
+          consola.error("Failed to execute application script");
         }
       }
       mainWindow.webContents.on("did-finish-load", async (ev) => {
+        if (!isTrustedPage(mainWindow.webContents.getURL())) return;
         consola.debug("did-finish-load");
         // builtin scripts
         const scripts = ["injected.js"];
@@ -309,7 +389,7 @@ function main() {
               mainWindow.webContents.insertCSS(data);
             }
           } catch (err) {
-            consola.error(`error inserting ${css}`, err);
+            consola.error("Failed to insert stylesheet");
           }
         }
       });
@@ -332,7 +412,11 @@ function main() {
         }
       });
 
-      const url = config.get("url", "https://web.whatsapp.com/");
+      let url = config.get("url", "https://web.whatsapp.com/");
+      if (!isAppUrl(url)) {
+        consola.warn("Unapproved startup URL; using the default WhatsApp page");
+        url = "https://web.whatsapp.com/";
+      }
       mainWindow.webContents.on("did-fail-load", async (ev) => {
         consola.warn("did-fail-load");
         notif({
@@ -344,16 +428,16 @@ function main() {
         setTimeout(
           () => {
             consola.info("retry");
-            mainWindow.webContents.loadURL(url);
+            mainWindow.webContents.loadURL(url).catch(() => consola.warn("Failed to reload WhatsApp page"));
           },
           config.get("retry-interval", 15000),
         );
       });
 
       if (isDebug) {
-        mainWindow.webContents.loadFile("static/debug.html");
+        mainWindow.webContents.loadFile(debugPath).catch(() => consola.warn("Failed to load debug page"));
       } else {
-        mainWindow.webContents.loadURL(url);
+        mainWindow.webContents.loadURL(url).catch(() => consola.warn("Failed to load WhatsApp page"));
       }
     });
 
@@ -372,6 +456,29 @@ function main() {
   // initialization and is ready to create browser windows.
   // Some APIs can only be used after this event occurs.
   app.whenReady().then(async () => {
+    session.defaultSession.setUserAgent(userAgent);
+    const inheritedCall = (contents) =>
+      contents != null &&
+      !contents.isDestroyed() &&
+      callingContents.has(contents) &&
+      contents.getURL() === "about:blank" &&
+      isAppUrl(contents.mainFrame.origin);
+    const ownedPage = (contents) =>
+      contents != null &&
+      !contents.isDestroyed() &&
+      ownedContents.has(contents) &&
+      (isAppUrl(contents.getURL()) || inheritedCall(contents));
+    // Debug file pages intentionally have no permissions; grants require the production origin.
+    session.defaultSession.setPermissionCheckHandler(
+      (contents, permission, origin, details) =>
+        ownedPage(contents) && permissionAllowed(permission, origin, details, false, inheritedCall(contents)),
+    );
+    session.defaultSession.setPermissionRequestHandler((contents, permission, callback, details) => {
+      callback(
+        ownedPage(contents) &&
+          permissionAllowed(permission, contents.mainFrame.origin, details, true, inheritedCall(contents)),
+      );
+    });
     let window = await createWindow();
 
     // Check if app was launched with a whatsapp: URL scheme
@@ -390,7 +497,7 @@ function main() {
     });
 
     app.on("second-instance", (event, commandLine, workingDirectory, additionalData) => {
-      consola.debug("second-instance", additionalData, commandLine);
+      consola.debug("second-instance");
 
       if (window) {
         // Check for whatsapp: protocol URLs

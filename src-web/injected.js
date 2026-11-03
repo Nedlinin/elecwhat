@@ -1,34 +1,5 @@
 console.log("injected.js");
 
-function ewHijackNotif(prefix) {
-  window.realNotification = window.Notification;
-
-  const override = {
-    construct(target, args) {
-      args[0] = `${prefix}${args[0]}`;
-      const thing = new target(...args);
-      thing.addEventListener("click", (ev) => {
-        console.log("ev", ev);
-        window?.ipc?.notifyEv?.(JSON.stringify(ev));
-      });
-
-      return thing;
-    },
-  };
-
-  window.Notification = new Proxy(window.realNotification, override);
-}
-
-function ewHijackClick() {
-  document.body.addEventListener("click", (ev) => {
-    if (!(ev.target instanceof HTMLAnchorElement)) return;
-    if (ev.target.tagName === "A" && ev.target.getAttribute("target") === "_blank") {
-      ev.preventDefault();
-      window?.ipc?.open?.(ev.target.href);
-    }
-  });
-}
-
 function ewDoWhatsappAction(whatsappAction) {
   if (ewDoWhatsappAction.wa == null) {
     if (importDefault) {
@@ -65,8 +36,6 @@ async function ewSetupKeys() {
     parsedCache[binding] = parsed;
     return parsed;
   }
-
-  console.debug("keys", keys);
 
   async function doAction(effect) {
     await {
@@ -107,7 +76,7 @@ async function ewSetupKeys() {
     const effectsArray = Array.isArray(effects) ? effects : [effects];
 
     for (let i = 0; i < effectsArray.length; i++) {
-      console.log("executeEffect", effectsArray[i]);
+      console.log("executeEffect");
       await executeEffect(effectsArray[i]);
     }
   }
@@ -120,7 +89,7 @@ async function ewSetupKeys() {
         match &&= ev?.[k] == v;
       }
       if (match) {
-        console.log("effect", effect);
+        console.log("effect");
         await executeEffects(effect);
       }
     }
@@ -129,11 +98,6 @@ async function ewSetupKeys() {
 
 async function ewSetup() {
   console.log("ewSetup");
-  ewHijackClick();
-
-  const prefix = await window?.ipc?.stateGet?.("notifPrefix");
-  ewHijackNotif(prefix);
-
   await ewSetupKeys();
 
   if (await window?.ipc?.stateGet("escToggle")) {
