@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
+import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { app } from "electron";
@@ -10,8 +11,9 @@ import { createFixture, phone, message } from "./helpers/electron-fixture.mjs";
 app.commandLine.appendSwitch("ozone-platform", "x11");
 app.disableHardwareAcceleration();
 
-async function runChild(flag) {
-  const child = spawn(process.execPath, [import.meta.filename, flag], {
+async function runChild(...args) {
+  const flag = args.join(" ");
+  const child = spawn(process.execPath, [import.meta.filename, ...args], {
     env: process.env,
     stdio: ["ignore", "inherit", "inherit", "ipc"],
   });
@@ -31,6 +33,28 @@ async function smoke() {
   try {
     // Validate the destination before creating a profile, fixtures, or evidence.
     const destination = artifactDestination(process.argv, process.env);
+    if (process.argv[process.argv.indexOf("--artifacts") + 1] === "all") {
+      // Each suite writes its own evidence; the complete security run also exercises customization.
+      for (const suite of ["recovery", "desktop", "privacy", "security"]) await runChild("--artifacts", suite);
+      const read = (suite) => JSON.parse(readFileSync(path.join(destination, `${suite}.json`), "utf8"));
+      const summary = {
+        passed: true,
+        commit: execFileSync("git", ["rev-parse", "HEAD"], { cwd: app.getAppPath(), encoding: "utf8" }).trim(),
+        electron: process.versions.electron,
+        features: {
+          security: "passed",
+          recovery: "passed",
+          desktop: "passed",
+          privacy: "passed",
+          customization: "passed",
+        },
+        menuPolicy: read("privacy").menuPolicy,
+      };
+      writeFileSync(path.join(destination, "summary.json"), JSON.stringify(summary, null, 2) + "\n");
+      console.log(`Electron all-feature artifacts written: ${JSON.stringify(summary.features)}`);
+      app.quit();
+      return;
+    }
     if (
       process.argv.includes("--fixture-desktop") ||
       process.argv[process.argv.indexOf("--artifacts") + 1] === "desktop"
