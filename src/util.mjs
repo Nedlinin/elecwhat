@@ -8,9 +8,11 @@ import { consola } from "consola";
 import sharp from "sharp";
 export { convertWhatsAppUrl, urlScheme } from "./web-policy.mjs";
 
-export const toggleVisibility = function (window) {
+export const toggleVisibility = function (window, fromTray = false) {
   consola.debug("toggleVisibility");
-  const vis = window.isVisible() && !window.isMinimized();
+  // Wayland minimization can leave visibility flags unchanged; only tray activation also considers focus.
+  // shortcut: compositors denying tray focus require manual focus before toggle-hide; revisit with activation tokens.
+  const vis = window.isVisible() && !window.isMinimized() && (!fromTray || window.isFocused());
   if (vis) {
     window.hide();
   } else {

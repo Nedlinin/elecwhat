@@ -415,7 +415,7 @@ function main() {
       tray.setToolTip(pkg.name);
       tray.setContextMenu(trayContextMenu);
       tray.on("click", () => {
-        toggleVisibility(mainWindow);
+        toggleVisibility(mainWindow, true);
       });
 
       const notif = (options) => {
@@ -600,11 +600,7 @@ function main() {
         if (commandLine.includes("--hide")) {
           window.hide();
         } else if (commandLine.includes("--toggle")) {
-          if (window.isVisible()) {
-            window.hide();
-          } else {
-            windowShow(window);
-          }
+          toggleVisibility(window);
         } else {
           // --show
           windowShow(window);

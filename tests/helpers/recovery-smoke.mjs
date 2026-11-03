@@ -77,9 +77,10 @@ export async function cliCheck(flag) {
   app.emit("second-instance", {}, ["electron", "--show"], "unused", {});
   const warmShow = window.isVisible();
   assert.equal(window.isVisible(), true);
+  const focusedBeforeToggle = window.isFocused();
   app.emit("second-instance", {}, ["electron", "--toggle"], "unused", {});
   const warmToggle = window.isVisible();
-  assert.equal(window.isVisible(), false);
+  assert.equal(warmToggle, false, "--toggle hides a visible window regardless of focus");
   await fixture.assertHealthy();
   process.send?.({
     visible,
@@ -89,7 +90,7 @@ export async function cliCheck(flag) {
     configuredRequests: fixture.requests.filter(({ url }) => url === `${origin}/configured`).length,
     deepLinkRequests: fixture.requests.filter(({ url }) => url.includes("/send?")).length,
     privateQueryAbsentFromLogs: !fixture.logs.some((line) => line.includes(phone) || line.includes(message)),
-    warmVisibility: { hide: warmHide, show: warmShow, toggle: warmToggle },
+    warmVisibility: { hide: warmHide, show: warmShow, toggle: warmToggle, focusedBeforeToggle },
   });
   app.emit("second-instance", {}, ["electron", "--quit", "whatsapp://send?text=unused"], "unused", {});
 }

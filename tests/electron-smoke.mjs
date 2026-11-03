@@ -13,7 +13,7 @@ app.disableHardwareAcceleration();
 
 async function runChild(...args) {
   const flag = args.join(" ");
-  const child = spawn(process.execPath, [import.meta.filename, ...args], {
+  const child = spawn(process.execPath, ["--ozone-platform=x11", import.meta.filename, ...args], {
     env: process.env,
     stdio: ["ignore", "inherit", "inherit", "ipc"],
   });

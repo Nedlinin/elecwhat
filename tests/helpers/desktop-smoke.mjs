@@ -59,7 +59,22 @@ export async function desktopChecks(destination) {
       { headers: { "content-type": "text/html" } },
     );
   });
-  let trayMenu;
+  let trayMenu, tray;
+  let trayCallbacks = 0;
+  const visibilityEvents = [];
+  const trayOn = Tray.prototype.on;
+  Tray.prototype.on = function (event, listener) {
+    if (event === "click") {
+      tray = this;
+      return trayOn.call(this, event, (...args) => {
+        trayCallbacks++;
+        visibilityEvents.push({ event: "tray-callback-before", time: Date.now(), callback: trayCallbacks });
+        listener(...args);
+        visibilityEvents.push({ event: "tray-callback-after", time: Date.now(), callback: trayCallbacks });
+      });
+    }
+    return trayOn.call(this, event, listener);
+  };
   const setContextMenu = Tray.prototype.setContextMenu;
   Tray.prototype.setContextMenu = function (menu) {
     trayMenu = menu;
@@ -67,7 +82,19 @@ export async function desktopChecks(destination) {
   };
   const requested = [];
   app.on("browser-window-created", (_event, window) => {
-    for (const action of ["maximize", "unmaximize", "minimize", "restore", "show", "setBounds", "focus"]) {
+    for (const event of ["show", "hide", "focus", "blur", "minimize", "restore", "maximize", "unmaximize"]) {
+      window.on(event, () =>
+        visibilityEvents.push({
+          event,
+          time: Date.now(),
+          callback: trayCallbacks,
+          visible: window.isVisible(),
+          minimized: window.isMinimized(),
+          focused: window.isFocused(),
+        }),
+      );
+    }
+    for (const action of ["maximize", "unmaximize", "minimize", "restore", "show", "hide", "setBounds", "focus"]) {
       const original = window[action].bind(window);
       window[action] = (...args) => {
         requested.push({ action, args });
@@ -94,6 +121,7 @@ export async function desktopChecks(destination) {
     maximized: window.isMaximized(),
     minimized: window.isMinimized(),
     visible: window.isVisible(),
+    focused: window.isFocused(),
     zoom: window.webContents.getZoomFactor(),
   });
   const startup = observe();
@@ -135,12 +163,72 @@ export async function desktopChecks(destination) {
   zoomReset.click();
   assert.equal(window.webContents.getZoomFactor(), 1);
   window.webContents.setZoomFactor(1.5);
-  app.emit("second-instance", {}, ["electron", "--show"], "unused", {});
+  // Exercise the production tray callback, including hidden saved-maximized startup.
+  const activate = () => {
+    const before = trayCallbacks;
+    tray.emit("click");
+    assert.equal(trayCallbacks, before + 1);
+  };
+  const focus = async () => {
+    window.focus();
+    window.webContents.focus();
+    await until(() => window.isFocused(), "fixture window focused before tray hide");
+    assert.equal(window.isFocused(), true);
+  };
+  const sample = async (label) => {
+    const observations = [];
+    const deadline = Date.now() + 500;
+    do {
+      observations.push({ time: Date.now(), ...observe() });
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    } while (Date.now() < deadline);
+    visibilityEvents.push({ event: label, callback: trayCallbacks, observations });
+    return observations;
+  };
+  activate();
   assert.equal(
     requested.some(({ action }) => action === "maximize"),
     true,
   );
   const shown = observe();
+  window.minimize();
+  const minimizedSamples = await sample("after-native-minimize-request");
+  const observedMinimized = minimizedSamples.some((state) => state.minimized);
+  let firstTrayRestore = null,
+    secondTrayHide = null;
+  if (observedMinimized) {
+    activate();
+    await until(() => window.isVisible() && !window.isMinimized());
+    firstTrayRestore = await sample("first-tray-restore");
+    assert.ok(firstTrayRestore.every((state) => state.visible && !state.minimized));
+  } else {
+    // Xvfb without a window manager may ignore minimize; still exercise the real callback's hide path.
+    window.show();
+  }
+  await focus();
+  activate();
+  secondTrayHide = await sample("second-tray-hide");
+  assert.ok(secondTrayHide.every((state) => !state.visible));
+  window.close();
+  assert.equal(window.isDestroyed(), false);
+  assert.equal(window.isVisible(), false);
+  activate();
+  await until(() => window.isVisible());
+  const closeToTrayReopened = observe();
+  await focus();
+  const focusedBeforeMenuToggle = window.isFocused();
+  trayMenu.items[0].click();
+  assert.equal(window.isVisible(), false, "Show/Hide hides a focused visible window");
+  trayMenu.items[0].click();
+  await until(() => window.isVisible());
+  window.blur();
+  await until(() => !window.isFocused(), "fixture window blurred before menu action");
+  const blurredBeforeMenuToggle = observe();
+  assert.equal(blurredBeforeMenuToggle.visible, true);
+  trayMenu.items[0].click();
+  assert.equal(window.isVisible(), false, "Show/Hide still hides after focus moves to a menu");
+  trayMenu.items[0].click();
+  await until(() => window.isVisible());
   await trayMenu.getMenuItemById("open-configuration").click();
   assert.deepEqual(opened, [path.join(fixture.profile, "config.json")]);
   await find(applicationMenu, (item) => item.id === "restart-information").click();
@@ -169,13 +257,24 @@ export async function desktopChecks(destination) {
       .map((display) => display.workArea),
   ];
   const expectedReset = normalizeBounds(undefined, workAreas);
-  await until(() => JSON.stringify(window.getBounds()) === JSON.stringify(expectedReset), "normalized reset placement");
+  assert.deepEqual(resetRequests.find(({ action }) => action === "setBounds").args, [expectedReset]);
+  await until(() => {
+    const actual = window.getBounds();
+    // X11 without a WM clamps a screen-sized normal window one pixel below the screen size.
+    return ["x", "y", "width", "height"].every(
+      (key) =>
+        actual[key] === expectedReset[key] ||
+        (["width", "height"].includes(key) &&
+          expectedReset[key] === workAreas[0][key] &&
+          actual[key] === expectedReset[key] - 1),
+    );
+  });
   const reset = observe();
   assert.equal(saved()["zoom-factor"], applicationFactor);
   assert.equal(saved()["profile-marker"], "preserved");
   // Allow the old debounce deadline to pass; reset must remain the persisted normal placement.
   await new Promise((resolve) => setTimeout(resolve, 1200));
-  assert.deepEqual(saved()["window-bounds"], expectedReset);
+  assert.deepEqual(saved()["window-bounds"], reset.normalBounds);
   if (destination) {
     await window.webContents.executeJavaScript(
       "new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))",
@@ -218,8 +317,35 @@ export async function desktopChecks(destination) {
     beforeReset,
     reset,
     expectedReset,
+    resetGeometryLimitation:
+      JSON.stringify(reset.bounds) === JSON.stringify(expectedReset)
+        ? null
+        : "X11 host clamped screen-sized normal bounds by one pixel; exact requested bounds verified separately.",
     workAreas,
     requested,
+    trayVisibility: {
+      activation: "Controlled Tray.emit invokes the registered production callback; no native SNI/input activation.",
+      callbacks: trayCallbacks,
+      events: visibilityEvents,
+      minimizedSamples,
+      firstTrayRestore,
+      secondTrayHide,
+      closeToTrayReopened,
+      focusedBeforeMenuToggle,
+      blurredBeforeMenuToggle,
+      minimization: {
+        requested: true,
+        observed: observedMinimized,
+        limitation: observedMinimized
+          ? "Electron flags/events observed; compositor mapping and focus were not independently queried."
+          : "Host did not report minimization; native minimize/restore assertions unsupported on this host.",
+      },
+      focus: {
+        observed: visibilityEvents.some((entry) => entry.event === "focus"),
+        limitation: "Electron focus verified explicitly; no native compositor or Plasma panel/menu input was observed.",
+      },
+      nativeWaylandActivation: "Unsupported by this X11 smoke fixture; requires separate private KWin/SNI evidence.",
+    },
     resetRequests,
     recoveryFactor,
     savedApplicationZoom: saved()["zoom-factor"],
