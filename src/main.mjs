@@ -1,4 +1,4 @@
-import { app, BrowserWindow, session, Menu, Tray, ipcMain, shell, Notification, dialog } from "electron";
+import { app, BrowserWindow, session, Menu, Tray, ipcMain, shell, Notification, dialog, screen } from "electron";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -38,6 +38,8 @@ import { JsonConfig } from "./json-config.mjs";
 import { defaultKeys } from "./keys.mjs";
 import { Dbus } from "./dbus.mjs";
 import { Recovery, retryInterval } from "./recovery.mjs";
+import { nativeSettings } from "./native-settings.mjs";
+import { normalizeBounds, windowState, applicationZoom, installZoomControls } from "./window-state.mjs";
 
 function handleWhatsAppProtocol(window, url, recovery) {
   const webUrl = convertWhatsAppUrl(url);
@@ -82,13 +84,6 @@ function main() {
     notifPrefix: config.get("notification-prefix", ""),
     showAtStartup: isDebug || config.get("show-at-startup", true),
     escToggle: config.get("esc-toggle-window", false),
-    get windowBounds() {
-      const bounds = persistState.get("window-bounds", { width: 1099, height: 800 });
-      if (isDebug) {
-        bounds.width += 1000;
-      }
-      return bounds;
-    },
     get keys() {
       return { ...defaultKeys, ...keysRecord(config) };
     },
@@ -197,18 +192,39 @@ function main() {
     });
   };
 
+  let defaultMenu;
   const createWindow = async () => {
+    const workAreas = () => {
+      const primary = screen.getPrimaryDisplay();
+      return [
+        primary.workArea,
+        ...screen
+          .getAllDisplays()
+          .filter((d) => d.id !== primary.id)
+          .map((d) => d.workArea),
+      ];
+    };
     // Create the browser window.
     const mainWindow = new BrowserWindow({
       webPreferences: {
         preload: path.join(import.meta.dirname, "..", "src-web", "preload.js"),
         spellcheck: config.get("spellcheck", true),
       },
-      show: state.showAtStartup,
+      show: false,
       autoHideMenuBar: config.get("menu-bar-auto-hide", true),
-      ...state.windowBounds,
+      ...normalizeBounds(persistState.get("window-bounds"), workAreas()),
     });
     protectWindow(mainWindow);
+    const placement = windowState({ window: mainWindow, store: persistState, workAreas, debounce, persist: !isDebug });
+    const zoom = applicationZoom(mainWindow.webContents, persistState, (url) =>
+      isTrustedPage(url) ? "application" : "recovery",
+    );
+    mainWindow.on("close", zoom.save);
+    app.once("before-quit", () => {
+      placement.flush();
+      zoom.save();
+    });
+    if (state.showAtStartup) mainWindow.show();
 
     if (!config.get("menu-bar", true)) {
       mainWindow.removeMenu();
@@ -251,11 +267,6 @@ function main() {
       labels: translations,
     });
 
-    const saveBounds = () => {
-      if (!isDebug && !mainWindow.isMinimized()) {
-        persistState.set("window-bounds", mainWindow.getBounds());
-      }
-    };
     const closeChat = () => {
       const recovery = controllers.get(mainWindow);
       if (
@@ -272,10 +283,6 @@ function main() {
         .catch(() => consola.warn("Failed to close chat"));
     };
 
-    const debounced = debounce(saveBounds, 1000);
-    mainWindow.on("move", debounced);
-    mainWindow.on("resize", debounced);
-    mainWindow.on("close", saveBounds);
     mainWindow.on("hide", () => {
       closeChat();
     });
@@ -342,6 +349,15 @@ function main() {
 
       const trayIcon = getUserIcon("app", state) || path.join(import.meta.dirname, "..", "static", "app.png");
       const tray = new Tray(trayIcon);
+      const settingsItems = nativeSettings({ config, shell, dialog, reset: placement.reset, translations });
+      defaultMenu ??= Menu.getApplicationMenu();
+      if (defaultMenu) {
+        const template = installZoomControls(defaultMenu, zoom);
+        const fileMenu = template.find((item) => item.submenu);
+        if (fileMenu) fileMenu.submenu.push({ type: "separator" }, ...settingsItems());
+        Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+        if (!config.get("menu-bar", true)) mainWindow.removeMenu();
+      }
       const trayContextMenu = Menu.buildFromTemplate([
         {
           label: translations?.show_hide ?? "Show/Hide",
@@ -360,6 +376,7 @@ function main() {
             tray.setContextMenu(trayContextMenu);
           },
         },
+        ...settingsItems(),
         { type: "separator" },
         {
           label: translations?.quit ?? "Quit",

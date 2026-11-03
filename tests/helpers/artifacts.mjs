@@ -4,7 +4,7 @@ import { statSync, writeFileSync } from "node:fs";
 export function artifactDestination(args, environment) {
   const index = args.indexOf("--artifacts");
   if (index === -1) return null;
-  if (!["security", "recovery"].includes(args[index + 1])) throw new Error("Unknown artifact suite");
+  if (!["security", "recovery", "desktop"].includes(args[index + 1])) throw new Error("Unknown artifact suite");
   const directory = environment.XPIPE_ARTIFACTS;
   if (!directory || !isAbsolute(directory) || !statSync(directory).isDirectory()) {
     throw new Error("XPIPE_ARTIFACTS must name an absolute existing directory");

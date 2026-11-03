@@ -10,11 +10,11 @@ export { convertWhatsAppUrl, urlScheme } from "./web-policy.mjs";
 
 export const toggleVisibility = function (window) {
   consola.debug("toggleVisibility");
-  const vis = window.isVisible();
+  const vis = window.isVisible() && !window.isMinimized();
   if (vis) {
     window.hide();
   } else {
-    window.show();
+    windowShow(window);
   }
   return !vis;
 };

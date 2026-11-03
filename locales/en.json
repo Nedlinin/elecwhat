@@ -1,5 +1,9 @@
 {
   "show_hide": "Show/Hide",
   "quit_on_close": "Quit on close",
-  "quit": "Quit"
+  "quit": "Quit",
+  "open_configuration": "Open Configuration",
+  "reset_window_placement": "Reset Window Placement",
+  "restart_information_label": "Restart Information",
+  "restart_information": "Configuration file edits take effect after restarting the application. Native window placement, zoom and Quit on close controls apply immediately."
 }

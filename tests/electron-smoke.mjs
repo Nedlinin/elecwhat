@@ -31,6 +31,16 @@ async function smoke() {
   try {
     // Validate the destination before creating a profile, fixtures, or evidence.
     const destination = artifactDestination(process.argv, process.env);
+    if (
+      process.argv.includes("--fixture-desktop") ||
+      process.argv[process.argv.indexOf("--artifacts") + 1] === "desktop"
+    ) {
+      const { desktopChecks } = await import("./helpers/desktop-smoke.mjs");
+      writeEvidence(destination, await desktopChecks(destination), "desktop");
+      console.log("Electron native settings, placement and document zoom checks passed");
+      app.quit();
+      return;
+    }
     const cliCase = process.argv.find((arg) => arg.startsWith("--fixture-cli="))?.split("=")[1];
     const recoveryCase =
       process.argv.includes("--fixture-recovery") ||
@@ -109,6 +119,7 @@ async function smoke() {
         "--fixture-invalid-startup-url",
         "--fixture-debug-path",
         "--fixture-recovery",
+        "--fixture-desktop",
         "--fixture-customization=failures",
         "--fixture-customization=layout",
         "--fixture-customization=retry",
