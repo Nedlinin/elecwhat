@@ -65,6 +65,20 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
 
+      # Repackages dist/linux-unpacked from the electron-builder step above and
+      # uploads it to the (draft) release it created
+      - name: Flatpak
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y flatpak flatpak-builder
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          ./build-flatpak.sh --skip-electron-builder
+          gh release upload "$GITHUB_REF_NAME" dist/*.flatpak --clobber
+        env:
+          # no FUSE on the runners
+          FLATPAK_BUILDER_ARGS: --disable-rofiles-fuse
+          GH_TOKEN: ${{ github.token }}
+
       - name: Print SHA256 digests of built files
         run: find ./dist -maxdepth 1 -type f | sort | xargs sha256sum
 

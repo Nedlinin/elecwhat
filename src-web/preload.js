@@ -29,6 +29,7 @@ if (
     windowToggle: () => ipcRenderer.invoke("windowToggle"),
     ...(isDebug && {
       ping: () => ipcRenderer.invoke("ping"),
+      restore: () => ipcRenderer.invoke("restore"),
     }),
   });
 

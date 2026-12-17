@@ -1,11 +1,11 @@
 import { Menu, MenuItem, app, nativeImage, net, session } from "electron";
 import { fetchFavicon, isFaviconUrl } from "./web-policy.mjs";
-import { JsonConfig } from "./json-config.mjs";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { consola } from "consola";
 import sharp from "sharp";
+import byteSize from "byte-size";
 export { convertWhatsAppUrl, urlScheme } from "./web-policy.mjs";
 
 export const toggleVisibility = function (window, fromTray = false) {
@@ -23,9 +23,26 @@ export const toggleVisibility = function (window, fromTray = false) {
 
 export const isDebug = process?.env?.DEBUG == 1;
 
-// GNOME Shell doesn't show a tray icon without a (rarely installed) extension,
-// so hiding to tray on close would leave the app with no way to reopen it.
-export const defaultQuitOnClose = (process?.env?.XDG_CURRENT_DESKTOP ?? "").toLowerCase().includes("gnome");
+export const isGnome = (process?.env?.XDG_CURRENT_DESKTOP ?? "").toLowerCase().includes("gnome");
+export const defaultQuitOnClose = isGnome;
+
+// How the app was installed, as far as we can tell from the environment
+export const packaging = process.env.SNAP
+  ? "snap"
+  : process.env.FLATPAK_ID
+    ? "flatpak"
+    : process.env.APPIMAGE
+      ? "appimage"
+      : app.isPackaged
+        ? "packaged"
+        : "dev";
+
+// "1.2.3 (electronjs 39.0.0, wayland, flatpak)"
+export function versionInfo() {
+  const ozonePlatform = app.commandLine.getSwitchValue("ozone-platform");
+  const details = [`electronjs ${process.versions.electron}`, ozonePlatform, packaging].filter(Boolean);
+  return `${app.getVersion()} (${details.join(", ")})`;
+}
 
 export const addAboutMenuItem = () => {
   let menu = Menu.getApplicationMenu();
@@ -247,4 +264,8 @@ export function loadTranslations(locale) {
 export function getUnreadCountFromFavicon(faviconUrl) {
   const match = faviconUrl.match(/https:\/\/web\.whatsapp\.com\/favicon\/1x\/f(\d+)\//);
   return match ? parseInt(match[1], 10) : 0;
+}
+
+export function formatSize(bytes) {
+  return byteSize(bytes, { units: "iec" }).toString();
 }

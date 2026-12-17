@@ -6,71 +6,80 @@
 ## Features
 * Desktop notifications
 * Calls / Videos calls working (you need to join WhatsApp Web Beta)
-* Tray icon with unread count (aka AppIndicator), [custom tray icons](https://github.com/piec/elecwhat/issues/30#issuecomment-3470456738).
+* Tray icon with unread count, [custom tray icons](#custom-icons)
 * Custom keyboard shortcuts ([default](https://github.com/piec/elecwhat/blob/master/src/keys.mjs))
 * Custom CSS
 * Spellcheck
-* CLI & D-Bus interface to show/hide/toggle window
+* [Command line](#command-line) & [D-Bus](#d-bus) interface to show/hide/toggle window
+* Opens `whatsapp://` links
 * Dock unread count badge
 * Very stable, I have been running it for 1+ year without crash/freeze
 * Can be trusted:
-  * Code easy to review - ~800 lines of code currently
+  * Code easy to review - ~1200 lines of code currently in src*
   * Automatically built by GitHub Actions (CI)
 * Preserve window position
-* Custom user scripts in `~/.config/elecwhat/user-scripts/*.js`
-* Custom tray icons in `~/.config/elecwhat/user-icons/*.png` by default
-
-## Why?
-I created this client after due to recurrent stability issues with other linux clients.
-Also I just wanted a simple and stable client and thought it could be done without much code with electron.
+* [Custom user scripts](#user-scripts)
+* Supports Wayland or X11
+* Translated in English, French, German, Italian and Portuguese
 
 ## Install
-
-If you use Gnome, I recommend using this [AppIndicator] extension in order to show tray icons
 
 ### Ubuntu/Kubuntu:
 * [Snap](https://snapcraft.io/elecwhat)
 * **or** [Buildkite deb]
 * **or** .deb file in [Releases]
-* **or** AppImage in [Releases]
-
-Prefer a supported installation that runs with Electron's sandbox enabled. Some Ubuntu setups encounter a [sandbox startup issue][issue]. `--no-sandbox` disables Chromium's process sandbox and reduces protection if web content is compromised; it is a diagnostic workaround with a security cost, not a recommended default. Where the distribution, kernel and package support it, an appropriately scoped AppArmor profile may permit sandboxed startup. AppArmor support is conditional, not a universal fix. Ubuntu/deb/AppImage sandbox behavior has not been verified in this change; the package links here are distribution options, not claims of tested compatibility.
+* **or** AppImage in [Releases] with `--no-sandbox` because of [issue]
+* **or** Flatpak in [Releases]
 
 ### Arch Linux:
 * [AUR package]: `yay -S elecwhat-bin`
 * **or** Pacman package in [Releases]
 * **or** AppImage in [Releases]
+* **or** Flatpak in [Releases]
 
 ### Debian:
 * [Buildkite deb]
 * **or** .deb file in [Releases]
 * **or** AppImage in [Releases]
+* **or** Flatpak in [Releases]
 
 ### Fedora:
 * [Buildkite rpm]
 * **or** rpm file in [Releases]
 * **or** AppImage in [Releases]
+* **or** Flatpak in [Releases]
 
 ## Configuration
 
+The file is [JSONC](https://code.visualstudio.com/docs/languages/json#_json-with-comments):
+JSON with `//` and `/* */` comments and trailing commas allowed.
 
-`~/.config/elecwhat/config.json` accepts JSON with comments (JSONC, including trailing commas). This is an example, not a list of defaults:
+`config.json` in the config directory:
+* `~/.config/elecwhat/`
+* snap: `~/snap/elecwhat/current/.config/elecwhat/`
+* flatpak: `~/.var/app/fr.carru.elecwhat/config/elecwhat/`
 
-(or for snap: `~/snap/elecwhat/current/.config/elecwhat/config.json`)
+An invalid file is reported at startup, with the choice to continue with the default config or quit.
+
+This is an example, not a list of defaults:
+
 ```jsonc
 {
   "log-level": "info",
   "notification-prefix": "elecwhat - ",
-  "url": "https://web.whatsapp.com/",
-  "retry-interval": 15000,
-  "register-url-scheme": true,
   "hide-notification-previews": false,
   "mute-notifications": false,
 
-  "quit-on-close": false,
+  "quit-on-close": false, // default: true on GNOME, false elsewhere
   "show-at-startup": false,
+  "close-chat-on-hide": true, // close the open chat when the window is hidden
 
   "dbus": true,
+  "register-url-scheme": true, // handle whatsapp:// links
+  "refresh-autostart": true, // keep the "Start on login" entry up to date
+
+  "url": "https://web.whatsapp.com/",
+  "retry-interval": 15000, // ms between retries
 
   "menu-bar": true,
   "menu-bar-auto-hide": true,
@@ -96,7 +105,7 @@ Prefer a supported installation that runs with Electron's sandbox enabled. Some 
   "open-dev-tools": false,
 
   "scripts": [
-    // ~/.config/elecwhat/user-scripts/myscript.js
+    // <config directory>/user-scripts/myscript.js
     "${userData}/user-scripts/myscript.js"
   ],
   "icons-directory": "/path/to/custom-icons"
@@ -109,9 +118,9 @@ Use **Open Configuration** in the tray menu or native application menu (File) to
 
 ElecWhat watches `config.json` (and, for a symlink, its current target) and applies each valid save without restarting:
 
-* **Live**, without reloading WhatsApp: `mute-notifications`, `hide-notification-previews`, `notification-prefix`, `quit-on-close` (next close), `log-level` (a `--log-level` argument still wins), `menu-bar`, `menu-bar-auto-hide`, `open-dev-tools` (ignored with `DEBUG=1`), `spellcheck-languages`, `dbus`, `retry-interval` (an already scheduled retry keeps its delay), `icons-directory`, `keys`, `esc-toggle-window` and `css` (ElecWhat replaces only the stylesheets it inserted).
-* **After a page reload**: `url`, `user-agent` and `scripts`. ElecWhat asks before reloading, with **Later** as the default, because a reload can interrupt calls and discard unsent drafts. Later keeps the current page; newer saves replace the pending change, and saving the old values cancels it. **Reload to Apply Changes** (tray or File menu, shown while changes are pending) or **View > Reload** applies the latest saved values. Open calling windows keep their user agent until they are reopened; `url` stays restricted to the WhatsApp origin described below.
-* **Next launch**: `show-at-startup`, `register-url-scheme` and `spellcheck` (a window construction setting). Startup visibility from `quit-on-close` also applies at the next launch.
+* **Live**, without reloading WhatsApp: `mute-notifications`, `hide-notification-previews`, `notification-prefix`, `quit-on-close` (next close), `close-chat-on-hide` (next hide), `log-level` (a `--log-level` argument still wins), `menu-bar`, `menu-bar-auto-hide`, `open-dev-tools` (ignored with `DEBUG=1`), `spellcheck-languages`, `dbus`, `retry-interval` (an already scheduled retry keeps its delay), `icons-directory`, `keys`, `esc-toggle-window` and `css` (ElecWhat replaces only the stylesheets it inserted).
+* **After a page reload**: `url`, `user-agent` and `scripts`. ElecWhat asks before reloading, with **Later** as the default, because a reload can interrupt calls and discard unsent drafts. Later keeps the current page; newer saves replace the pending change, and saving the old values cancels it. **Reload to Apply Changes** (tray or File menu, shown while changes are pending), tray **Reload** or **View > Reload** applies the latest saved values. Open calling windows keep their user agent until they are reopened; `url` stays restricted to the WhatsApp origin described below.
+* **Next launch**: `show-at-startup`, `register-url-scheme`, `refresh-autostart` and `spellcheck` (a window construction setting). Startup visibility from `quit-on-close` also applies at the next launch.
 
 Malformed, non-object, unreadable or temporarily missing files are ignored and the last valid settings stay active until a valid save. Comment-only or unchanged saves apply nothing. A notification control that could not be saved stays active for this session even when other settings are edited later; an invalid privacy value keeps the current choice. Referenced script, stylesheet and icon files are not watched, and saving an unchanged `config.json` applies nothing. A page reload rereads `scripts` and `css` files. Icon lookups are cached, including missing icons, so edits to an icon file take effect after `icons-directory` changes or ElecWhat restarts.
 
@@ -121,7 +130,7 @@ Malformed, non-object, unreadable or temporarily missing files are ignored and t
 * `retry-interval` is milliseconds, default **15000**. It must be a finite number greater than zero and at most 2147483647; invalid values (including numeric strings) fall back to 15000.
 * `register-url-scheme` defaults to **true** and attempts to register ElecWhat for `whatsapp:` links at startup. Set it to `false` to skip that attempt at the next launch; it does not undo an existing desktop handler registration. Package/desktop integration also affects handler availability.
 * `show-at-startup` defaults to **true**. `quit-on-close` defaults to **true on GNOME**, **false elsewhere**; enabling it also requests a visible startup window before CLI visibility flags are applied. The tray's **Quit on close** control applies on the next close when successfully saved; its startup visibility effect applies at the next launch.
-* `dbus`, `menu-bar`, `menu-bar-auto-hide` and `spellcheck` default to **true**; `esc-toggle-window` and `open-dev-tools` default to **false**. Spellcheck languages default to preferred system languages (or `en-US` if none are available). The default notification prefix is empty; default log level is `info`.
+* `dbus`, `menu-bar`, `menu-bar-auto-hide`, `spellcheck`, `close-chat-on-hide` and `refresh-autostart` default to **true**; `esc-toggle-window` and `open-dev-tools` default to **false**. Spellcheck languages default to preferred system languages (or `en-US` if none are available). The default notification prefix is empty; default log level is `info`.
 
 On a cold launch, `--quit` exits without creating a window. `--hide` starts hidden and takes precedence over `--show`/`--toggle`; either of those starts visible. Without these flags, startup visibility uses configuration. A valid `whatsapp:` deep link supplies the initial WhatsApp URL; cold-launch visibility still follows those rules.
 
@@ -143,10 +152,10 @@ A failed main-frame load displays the local offline page with manual **Retry** a
 
 ### Native desktop controls
 
-The tray menu and native application menu (File) provide **Open Configuration**, **Reset Window Placement**, **Hide Notification Previews** and **Mute Notifications**, plus **Reload to Apply Changes** while page settings are pending. The tray remains an entry point when the application menu is hidden (GNOME may need the AppIndicator extension above).
+The tray menu and native application menu (File) provide **Open Configuration**, **Reset Window Placement**, **Hide Notification Previews** and **Mute Notifications**, plus **Reload to Apply Changes** while page settings are pending. The tray menu also has **Reload**, **Clear cache…**, **Start on login** and **About**; **Reload** and **Clear cache…** use the same reload as **View > Reload**, so they also apply pending page settings. The tray remains an entry point when the application menu is hidden (GNOME may need the AppIndicator extension above).
 
 * **Hide Notification Previews** (`hide-notification-previews`, default **false**) immediately hides sender/message details in newly created desktop notifications, using generic content instead.
-* **Mute Notifications** (`mute-notifications`, default **false**) immediately suppresses ElecWhat's desktop notifications, including load-failure notifications. It does not mute WhatsApp's in-page sounds, calls or system audio. Neither privacy toggle changes unread counts. Both controls apply live and attempt to save; a warning means the setting is active now but was **not saved** and will be lost on restart.
+* **Mute Notifications** (`mute-notifications`, default **false**) immediately suppresses ElecWhat's desktop notifications, including load-failure and clear-cache notifications. It does not mute WhatsApp's in-page sounds, calls or system audio. Neither privacy toggle changes unread counts. Both controls apply live and attempt to save; a warning means the setting is active now but was **not saved** and will be lost on restart.
 * The tray tooltip shows `elecwhat (N)` for unread messages, or `elecwhat` at zero. Counts come from WhatsApp's favicon updates and depend on desktop tray support; no separate setting or restart is needed.
 * Normal window bounds and maximized state are remembered in `persistent-state.json`. The initial size is **1099 × 800**, reduced to fit the work area; missing/off-screen placement is centered on the primary display. Restored bounds are constrained to available work areas. **Reset Window Placement** immediately restores a visible, unmaximized default placement and saves it, without deleting the session. Wayland compositors may ignore requested positions; exact placement is not guaranteed.
 * Application zoom is remembered in `persistent-state.json` as `zoom-factor`, default **1**, valid from **0.25 through 5** inclusive; invalid saved values use 1. Native View menu zoom controls and their keyboard shortcuts apply immediately and save application zoom. Local recovery pages stay at zoom 1 and do not overwrite the remembered application zoom.
@@ -155,15 +164,60 @@ The tray menu and native application menu (File) provide **Open Configuration**,
 
 By default, the user agent is a reduced Linux Chrome string derived from the Chromium major version bundled with the running Electron: `Chrome/<major>.0.0.0`, rather than a pinned browser version. A `user-agent` override must be a nonblank string without control characters and is used verbatim after an approved page reload (see above), for the page's first request, `navigator.userAgent`, favicon downloads and new windows alike; invalid overrides fall back to that default. This describes the user-agent string only; no client-hint behavior or live WhatsApp compatibility is promised. Calls/video calls and other live WhatsApp behavior require separate account/hardware testing.
 
+## Command line
+
+Run on an already running instance:
+* `elecwhat` or `elecwhat --show`: show the window
+* `elecwhat --hide`, `elecwhat --toggle`, `elecwhat --quit`
+* `elecwhat whatsapp://send?phone=...`: open a `whatsapp://` link
+
+Other options:
+* `--log-level=debug` (`trace`, `debug`, `info`, `warn`, `error`)
+* `--ozone-platform=wayland` or `--ozone-platform=x11`: force Wayland or X11
+
+(snap: `elecwhat`, flatpak: `flatpak run fr.carru.elecwhat`)
+
+## D-Bus
+
+Name `fr.carru.elecwhat`, object `/fr/carru/elecwhat`, interface `fr.carru.elecwhat`, methods:
+* `Show`: show and raise the window
+* `Hide`: hide the window
+* `ToggleVisibility`: show or hide the window, returns whether it is now visible
+* `Visible`: returns whether the window is visible
+* `Quit`: quit the app
+
+For example, to bind a global shortcut to:
+```
+gdbus call --session --dest fr.carru.elecwhat --object-path /fr/carru/elecwhat --method fr.carru.elecwhat.ToggleVisibility
+```
+
+## User scripts
+
+JavaScript files run in the WhatsApp Web page once it is loaded.
+
+They must be in `user-scripts/` in the config directory
+and listed in `scripts` in `config.json`, where `${userData}` is replaced by the config directory.
+
 ## Custom icons
 
-The naming scheme is based on WhatsApp Web favicon urls:
-* `~/.config/elecwhat/user-icons/app.png` during startup
-* `~/.config/elecwhat/user-icons/favicon.png` when there is no unread
-* `~/.config/elecwhat/user-icons/f01.png` where fXX.png is the number of unread
+Tray icons are read from `user-icons/` in the config directory (or `icons-directory`). The naming scheme is based on WhatsApp Web favicon urls:
+* `app.png` during startup
+* `favicon.png` when there is no unread
+* `f01.png` where fXX.png is the number of unread
+
+See [examples](https://github.com/piec/elecwhat/issues/30#issuecomment-3470456738).
 
 
-## Not planed
+## Build from source
+
+```
+npm ci
+npm start                       # run from the checkout
+npx electron-builder --linux dir   # or AppImage, deb, rpm, pacman, tar.xz, snap
+./build-flatpak.sh --install    # flatpak, see flatpak/
+```
+
+## Not planned
 * Multi account
 * Complex features
 * Other OS support, official apps already exist. Porting would probably be easy though thanks to electron.

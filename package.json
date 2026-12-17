@@ -1,6 +1,6 @@
 {
   "name": "elecwhat",
-  "description": "Simple desktop whatsapp client for linux",
+  "description": "Simple desktop WhatsApp client for linux",
   "author": {
     "name": "Pierre Carru",
     "email": "pierre@carru.fr",
@@ -8,7 +8,7 @@
   },
   "homepage": "https://github.com/piec/elecwhat",
   "repository": "github:piec/elecwhat",
-  "version": "1.15.7",
+  "version": "1.16.4",
   "desktopName": "elecwhat.desktop",
   "main": "src/main.mjs",
   "type": "module",
@@ -27,10 +27,11 @@
     "electron": "^45.0.0",
     "electron-builder": "26.18.0",
     "patch-package": "^8.0.1",
-    "prettier": "^3.9.10"
+    "prettier": "^3.10.0"
   },
   "dependencies": {
     "@homebridge/dbus-native": "^0.7.9",
+    "byte-size": "^9.0.2",
     "consola": "^3.4.2",
     "electron-context-menu": "^5.1.0",
     "jsonc-parser": "^3.3.1",

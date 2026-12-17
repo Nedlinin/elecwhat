@@ -29,6 +29,10 @@ import {
   convertWhatsAppUrl,
   urlScheme,
   defaultQuitOnClose,
+  versionInfo,
+  formatSize,
+  packaging,
+  isGnome,
 } from "./util.mjs";
 import contextMenu from "electron-context-menu";
 import { debounce } from "lodash-es";
@@ -42,6 +46,14 @@ import { Recovery, retryInterval } from "./recovery.mjs";
 import { nativeSettings, notificationPolicy } from "./native-settings.mjs";
 import { liveConfig, pageSettings, watchConfig } from "./live-config.mjs";
 import { normalizeBounds, windowState, applicationZoom, installZoomControls } from "./window-state.mjs";
+import { autostartSupported, isAutostartEnabled, setAutostart, refreshAutostart } from "./autostart.mjs";
+
+// error when stdout is piped + ctrl-c
+for (const stream of [process.stdout, process.stderr]) {
+  stream?.on("error", (err) => {
+    if (err.code !== "EPIPE") throw err;
+  });
+}
 
 function handleWhatsAppProtocol(window, url, recovery) {
   const webUrl = convertWhatsAppUrl(url);
@@ -51,6 +63,45 @@ function handleWhatsAppProtocol(window, url, recovery) {
     // is there a way to pass it to the webapp without reloading?
     recovery.navigate(webUrl);
   }
+}
+
+async function clearCache(window, translations, notify, reload) {
+  const ses = window.webContents.session;
+  const sizeBefore = await ses.getCacheSize();
+  const { response } = await dialog.showMessageBox(window, {
+    type: "question",
+    buttons: [translations?.clear_cache_ok ?? "Clear cache", translations?.cancel ?? "Cancel"],
+    defaultId: 0,
+    cancelId: 1,
+    title: translations?.clear_cache ?? "Clear cache",
+    message: (translations?.clear_cache_message ?? "Clear the cache ({size})?").replace(
+      "{size}",
+      formatSize(sizeBefore),
+    ),
+    detail:
+      translations?.clear_cache_detail ??
+      "Cached images and videos will be downloaded again when needed. You will stay logged in and your chats are not affected.",
+  });
+  if (response !== 0) {
+    return;
+  }
+  consola.info("clear cache, size before", formatSize(sizeBefore));
+  try {
+    await ses.clearCache();
+    await ses.clearCodeCaches({});
+    await ses.clearStorageData({ storages: ["cachestorage", "shadercache"] });
+  } catch (err) {
+    consola.error("clear cache", err);
+  }
+  const sizeAfter = await ses.getCacheSize();
+  consola.info("clear cache, size after", formatSize(sizeAfter));
+  notify({
+    body: (translations?.clear_cache_done ?? "Cache cleared, {size} freed").replace(
+      "{size}",
+      formatSize(Math.max(0, sizeBefore - sizeAfter)),
+    ),
+  });
+  reload();
 }
 
 function main() {
@@ -67,7 +118,7 @@ function main() {
         : warning,
       ...args,
     );
-  consola.info("electron", process.versions.electron);
+  consola.info(pkg.name, versionInfo());
   const config = new JsonConfig(path.join(app.getPath("userData"), "config.json"));
 
   // Configure log level: CLI option takes priority over config option
@@ -76,6 +127,7 @@ function main() {
   const logLevelStr = cliLogLevel || configLogLevel;
   consola.level = LogLevels[logLevelStr] ?? 3;
 
+  consola.trace("env", process.env);
   consola.info("config file", config.file);
 
   const persistStateFileName = path.join(app.getPath("userData"), "persistent-state.json");
@@ -290,7 +342,9 @@ function main() {
     };
 
     mainWindow.on("hide", () => {
-      closeChat();
+      if (config.get("close-chat-on-hide", true)) {
+        closeChat();
+      }
     });
 
     mainWindow.on("close", function (event) {
@@ -300,7 +354,9 @@ function main() {
         consola.debug(`close ${app.isQuiting}`);
         if (!app.isQuiting) {
           event.preventDefault();
-          closeChat();
+          if (config.get("close-chat-on-hide", true)) {
+            closeChat();
+          }
           mainWindow.hide();
         }
       }
@@ -352,6 +408,8 @@ function main() {
         (name) => state[name],
       );
       handle("windowToggle", noArgs, () => toggleVisibility(mainWindow));
+      // Debug page button only (static/debug.html).
+      if (isDebug) handle("restore", noArgs, () => mainWindow.restore());
       // Synchronous so every Notification construction sees the current policy; memory only, no I/O.
       ipcMain.removeAllListeners("notification-policy");
       ipcMain.on("notification-policy", (event, ...args) => {
@@ -366,8 +424,15 @@ function main() {
             : null;
       });
 
+      if (config.get("refresh-autostart", true)) {
+        refreshAutostart();
+      }
+
       const appIcon = () => getUserIcon("app", state) || path.join(import.meta.dirname, "..", "static", "app.png");
-      const tray = new Tray(appIcon());
+      let tray = null;
+      // latest favicon and tooltip, so a tray created late starts with the current state
+      let newestIconImg = null;
+      let trayToolTip = pkg.name;
       let live;
       const settingsItems = nativeSettings({
         config,
@@ -377,7 +442,7 @@ function main() {
         translations,
         notifications,
         menus: () => [Menu.getApplicationMenu(), trayContextMenu],
-        redraw: () => tray.setContextMenu(trayContextMenu),
+        redraw: () => tray?.setContextMenu(trayContextMenu),
         reload: () => live.reload(),
       });
       defaultMenu ??= Menu.getApplicationMenu();
@@ -397,6 +462,23 @@ function main() {
           },
         },
         {
+          label: translations?.reload ?? "Reload",
+          type: "normal",
+          click: () => {
+            consola.debug("reload");
+            live.reload();
+          },
+        },
+        {
+          label: translations?.clear_cache_menu ?? "Clear cache…",
+          type: "normal",
+          click: () => {
+            windowShow(mainWindow);
+            clearCache(mainWindow, translations, notif, () => live.reload());
+          },
+        },
+        { type: "separator" },
+        {
           id: "quit-on-close",
           label: translations?.quit_on_close ?? "Quit on close",
           type: "checkbox",
@@ -407,8 +489,26 @@ function main() {
             tray.setContextMenu(trayContextMenu);
           },
         },
+        {
+          label: translations?.autostart ?? "Start on login",
+          type: "checkbox",
+          enabled: autostartSupported,
+          checked: isAutostartEnabled(),
+          click: (menuItem) => {
+            setAutostart(menuItem.checked);
+            menuItem.checked = isAutostartEnabled();
+            tray.setContextMenu(trayContextMenu);
+          },
+        },
         ...settingsItems(),
         { type: "separator" },
+        {
+          label: translations?.about ?? "About",
+          type: "normal",
+          click: () => {
+            app.showAboutPanel();
+          },
+        },
         {
           label: translations?.quit ?? "Quit",
           type: "normal",
@@ -419,11 +519,21 @@ function main() {
           },
         },
       ]);
-      tray.setToolTip(pkg.name);
-      tray.setContextMenu(trayContextMenu);
-      tray.on("click", () => {
-        toggleVisibility(mainWindow, true);
-      });
+      const createTray = () => {
+        tray = new Tray(newestIconImg || appIcon());
+        tray.setToolTip(trayToolTip);
+        tray.setContextMenu(trayContextMenu);
+        tray.on("click", () => {
+          toggleVisibility(mainWindow, true);
+        });
+      };
+      if (isGnome && (packaging === "snap" || packaging === "appimage" || packaging === "flatpak")) {
+        // GNOME AppIndicator gets stuck on "..." if the tray registers before
+        // Chromium has written its icon file, so wait for startup to settle
+        setTimeout(createTray, 5000);
+      } else {
+        createTray();
+      }
 
       const notif = (options) => {
         if (notifications.mute) return null;
@@ -441,7 +551,10 @@ function main() {
         recoveryUrl,
         debugUrl,
         interval: configuredInterval,
-        notify: () => notif({ body: "Failed to load" })?.on("click", () => windowShow(mainWindow)),
+        notify: () =>
+          notif({ body: translations?.load_failed ?? "Cannot connect to WhatsApp, retrying…" })?.on("click", () =>
+            windowShow(mainWindow),
+          ),
         // Renderer edits skipped while the navigation was pending reach the retained document; scripts never rerun.
         retained: () => {
           live.retained();
@@ -556,7 +669,8 @@ function main() {
           const unreadCount = getUnreadCountFromFavicon(faviconUrl);
           app.setBadgeCount(unreadCount);
           dbus?.setBadgeCount(unreadCount);
-          tray.setToolTip(unreadCount ? `${pkg.name} (${unreadCount})` : pkg.name);
+          trayToolTip = unreadCount ? `${pkg.name} (${unreadCount})` : pkg.name;
+          tray?.setToolTip(trayToolTip);
           try {
             const img = await getIcon(faviconUrl, state);
             // test that the icon corresponds to the last emitted event
@@ -570,7 +684,8 @@ function main() {
               !recovery.stopped &&
               recovery.document === "application"
             ) {
-              tray.setImage(img);
+              newestIconImg = img;
+              tray?.setImage(img);
               // we could also extract it from the page title, may be more reliable
             }
           } catch {
@@ -602,7 +717,7 @@ function main() {
           trayContextMenu.getMenuItemById("quit-on-close").checked = Boolean(
             config.get("quit-on-close", defaultQuitOnClose),
           );
-          tray.setContextMenu(trayContextMenu);
+          tray?.setContextMenu(trayContextMenu);
         },
         "menu-bar": applyMenuBar,
         "menu-bar-auto-hide": applyMenuBar,
@@ -627,7 +742,10 @@ function main() {
           state.iconsDir = iconsDirectory(config);
           clearUserIcons();
           if (lastFaviconUrl) void updateFavicon(lastFaviconUrl);
-          else tray.setImage(appIcon());
+          else {
+            newestIconImg = null;
+            tray?.setImage(appIcon());
+          }
         },
         keys: setupRenderer,
         "esc-toggle-window": setupRenderer,
@@ -703,11 +821,13 @@ function main() {
   };
 
   app.setAboutPanelOptions({
-    applicationName: pkg.name,
-    applicationVersion: `${app.getVersion()} (electronjs ${process.versions.electron})`,
+    applicationName: "ElecWhat",
+    applicationVersion: versionInfo(),
     authors: [pkg?.author?.name],
     website: pkg?.homepage,
-    // iconPath: "static/app.png", does not work when packaged
+    iconPath: path
+      .join(import.meta.dirname, "..", "static", "app-512.png")
+      .replace(/app\.asar(?=[/\\])/, "app.asar.unpacked"),
     copyright: pkg?.license,
   });
   // This method will be called when Electron has finished
